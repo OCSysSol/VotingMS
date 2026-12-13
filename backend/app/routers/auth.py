@@ -28,7 +28,6 @@ from app.models.lot_person import lot_persons
 from app.models.lot_proxy import LotProxy
 from app.models.person import Person
 from app.models.motion import Motion
-from app.models.otp_rate_limit import OTPRateLimit
 from app.models.session_record import SessionRecord
 from app.models.vote import Vote, VoteStatus
 from app.schemas.auth import (
@@ -63,7 +62,8 @@ router = APIRouter()
 # Rate-limit constants
 # ---------------------------------------------------------------------------
 _OTP_RATE_LIMIT_WINDOW_SECONDS = 60
-_OTP_RATE_LIMIT_MAX_ATTEMPTS = 1  # one successful request per window
+_OTP_RATE_LIMIT_MAX_ATTEMPTS = 1  # one auto-send request per window
+_OTP_CHANNEL_CONFIRM_MAX_ATTEMPTS = 2  # initial auto-send + 1 explicit channel confirm per window
 _OTP_VERIFY_MAX_FAILURES = 5
 _OTP_VERIFY_WINDOW_SECONDS = 300  # 5 minutes
 
@@ -131,45 +131,47 @@ async def request_otp(
     if meeting is None:
         raise HTTPException(status_code=404, detail="General Meeting not found")
 
-    # 2. Rate limit: 60 seconds between requests for same (email, building_id).
-    #    Stored in the DB so the limit survives process restarts and applies
-    #    across all Lambda instances.
+    meeting_id = meeting.id
+    building_id = meeting.building_id
+    meeting_title = meeting.title
+
+    # 2. Rate limit: 60 seconds fixed window for same (email, building_id).
+    #    Stored atomically in the DB via upsert_rate_limit so the limit survives
+    #    process restarts, applies across all Lambda instances, and prevents races.
     #    Disabled in testing_mode so E2E tests can re-request OTPs immediately
     #    after setup (beforeAll) without hitting the 429 rate limit.
     #
-    #    Rate limit is also skipped when body.channel is explicitly specified
-    #    (i.e., the second call from the channel-selector modal). This call
-    #    immediately follows the first (auto-send to email) call within the same
-    #    60-second window. Blocking it would prevent the voter from selecting SMS
-    #    after the initial email auto-send (Bug 2 fix).
-    #    Security note: the channel-confirm call only sends to the voter's own
-    #    phone number - it cannot be used to spam email since body.channel is
-    #    validated against enabled_channels later in this handler.
-    if not settings.testing_mode and body.channel is None:
+    #    Initial (channel=None) requests allow 1 attempt per 60s window.
+    #    Explicit channel requests (e.g. the channel-selector modal confirm call
+    #    immediately following the initial auto-send) allow at most 2 total
+    #    attempts per 60s window — permitting the single SMS switch while
+    #    rate-limiting explicit-channel spam.
+    if not settings.testing_mode:
         now_for_rate = datetime.now(UTC)
-        rl_result = await db.execute(
-            select(OTPRateLimit).where(
-                OTPRateLimit.email == body.email,
-                OTPRateLimit.building_id == meeting.building_id,
-            )
+        max_attempts = (
+            _OTP_RATE_LIMIT_MAX_ATTEMPTS
+            if body.channel is None
+            else _OTP_CHANNEL_CONFIRM_MAX_ATTEMPTS
         )
-        rl_record = rl_result.scalar_one_or_none()
-        if rl_record is not None:
-            # Use first_attempt_at for a fixed window: the window starts when the
-            # first request is made and cannot be reset by subsequent requests.
-            # Using last_attempt_at would let an attacker keep the window open
-            # indefinitely by making a request just before each window expires.
-            elapsed = (now_for_rate - rl_record.first_attempt_at.replace(tzinfo=UTC)).total_seconds()
-            if elapsed < _OTP_RATE_LIMIT_WINDOW_SECONDS:
-                logger.warning(
-                    "otp_rate_limit_triggered",
-                    email=body.email,
-                    agm_id=str(body.general_meeting_id),
-                )
-                raise HTTPException(
-                    status_code=429,
-                    detail="Please wait before requesting another code",
-                )
+        attempt_count = await upsert_rate_limit(
+            db,
+            body.email,
+            building_id,
+            now_for_rate,
+            window_seconds=_OTP_RATE_LIMIT_WINDOW_SECONDS,
+            max_attempts=max_attempts,
+        )
+        if attempt_count is None:
+            logger.warning(
+                "otp_rate_limit_triggered",
+                email=body.email,
+                agm_id=str(body.general_meeting_id),
+            )
+            raise HTTPException(
+                status_code=429,
+                detail="Please wait before requesting another code",
+            )
+        await db.commit()
 
     # 2b. Load tenant config to determine enabled channels
     tenant_config = await config_service.get_config(db)
@@ -215,7 +217,7 @@ async def request_otp(
         .where(
             Person.email.isnot(None),
             Person.email == body.email,
-            Lot.building_id == meeting.building_id,
+            Lot.building_id == building_id,
         )
         .limit(1)
     )
@@ -227,7 +229,7 @@ async def request_otp(
         .join(Lot, Lot.id == LotProxy.lot_id)
         .where(
             Person.email == body.email,
-            Lot.building_id == meeting.building_id,
+            Lot.building_id == building_id,
         )
         .limit(1)
     )
@@ -259,7 +261,7 @@ async def request_otp(
         await db.execute(
             delete(AuthOtp).where(
                 AuthOtp.email == body.email,
-                AuthOtp.meeting_id == body.general_meeting_id,
+                AuthOtp.meeting_id == meeting_id,
             )
         )
 
@@ -268,23 +270,15 @@ async def request_otp(
         expires_at = datetime.now(UTC) + timedelta(minutes=5)
         otp = AuthOtp(
             email=body.email,
-            meeting_id=body.general_meeting_id,
+            meeting_id=meeting_id,
             code=code,
             expires_at=expires_at,
         )
         db.add(otp)
         await db.commit()
 
-        # 6. Upsert DB rate-limit record (reset window on each successful OTP issue).
-        # Committed separately so the rate-limit row persists even if a later step
-        # rolls back — the session was already committed for the OTP above, so this
-        # commit is for the rate-limit upsert only (CRIT-2).
-        now_rl = datetime.now(UTC)
-        if not settings.testing_mode:
-            await upsert_rate_limit(db, body.email, meeting.building_id, now_rl)
-            await db.commit()
-
-        # 7. Deliver the OTP via the effective channel.
+        # 6. Deliver the OTP via the effective channel (rate-limit state was
+        #    already atomically recorded and committed in Step 2).
         if effective_channel == "sms":
             # SMS remains skipped in testing mode. The DB-backed delivery switch
             # applies only to SMTP; channel toggles remain in tenant_config.
@@ -346,7 +340,7 @@ async def request_otp(
             try:
                 await send_otp_email(
                     to_email=body.email,
-                    meeting_title=meeting.title,
+                    meeting_title=meeting_title,
                     code=code,
                     db=db,
                 )
@@ -379,13 +373,6 @@ async def request_otp(
                 agm_id=str(body.general_meeting_id),
                 reason="delivery_disabled",
             )
-    else:
-        # Still update the rate limit so attackers can't use "no rate limit" as
-        # a signal that the email was not found.
-        if not settings.testing_mode:
-            now_rl = datetime.now(UTC)
-            await upsert_rate_limit(db, body.email, meeting.building_id, now_rl)
-            await db.commit()
 
     # Compute masked phone hint server-side when a phone number is present.
     # Only the last 4 digits are revealed; the rest are replaced with bullet characters
