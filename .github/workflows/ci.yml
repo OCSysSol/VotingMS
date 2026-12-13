@@ -117,6 +117,9 @@ jobs:
       - name: Install dependencies
         run: cd frontend && npm ci
 
+      - name: TypeScript typecheck
+        run: cd frontend && npm run lint
+
       - name: Frontend tests (100% coverage)
         run: cd frontend && npm run test:coverage
 
