@@ -1413,6 +1413,8 @@ class TestSubmitBallotMultiChoice:
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200
+        # Clear agm_session cookie set by submit so it cannot override Authorization in subsequent calls
+        client.cookies.delete("agm_session")
         assert resp.json()["lots"][0]["votes"][0]["choice"] == "selected"
 
         votes_result = await db_session.execute(
@@ -3246,6 +3248,8 @@ class TestSlice10ForAgainstAbstainedTally:
             headers={"Authorization": f"Bearer {token1}"},
         )
         assert r1.status_code == 200
+        # Clear agm_session cookie set by submit because get_session prioritizes it over Authorization: Bearer
+        client.cookies.delete("agm_session")
 
         r2 = await client.post(
             f"/api/general-meeting/{meeting_id}/submit",
@@ -3265,6 +3269,8 @@ class TestSlice10ForAgainstAbstainedTally:
             headers={"Authorization": f"Bearer {token2}"},
         )
         assert r2.status_code == 200
+        # Clear agm_session cookie set by submit because get_session prioritizes it over Authorization: Bearer
+        client.cookies.delete("agm_session")
 
         # Close meeting (option_limit=2 -> Bob=200 pass, Alice=100 pass, Carol=0 fail)
         with patch("app.services.email_service.EmailService.trigger_with_retry", new_callable=AsyncMock):
@@ -3334,6 +3340,8 @@ class TestSlice10ForAgainstAbstainedTally:
             headers={"Authorization": f"Bearer {token3}"},
         )
         assert r3.status_code == 200
+        # Clear agm_session cookie set by submit because get_session prioritizes it over Authorization: Bearer
+        client.cookies.delete("agm_session")
 
         # Manually set stale non-zero snapshot columns + outcome on Alice while open
         # to verify GET detail ignores snapshots while open and uses live tallies.
