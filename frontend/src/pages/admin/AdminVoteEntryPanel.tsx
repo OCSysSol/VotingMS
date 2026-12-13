@@ -687,7 +687,7 @@ export default function AdminVoteEntryPanel({ meeting, onClose, onSuccess }: Adm
       }
       const motionLabel = `${motion.motion_number?.trim() || String(motion.display_order)}. ${motion.title}`;
 
-      if (isInArrear && (motion.motion_type === "general" || motion.is_multi_choice === true)) {
+      if (isInArrear && motion.motion_type === "general") {
         motions.push({
           motionId: motion.id,
           motionLabel,
@@ -1071,7 +1071,7 @@ export default function AdminVoteEntryPanel({ meeting, onClose, onSuccess }: Adm
                           </td>
                           {selectedLotsArr.map((lo) => {
                             const isInArrear = lo.financial_position === "in_arrear";
-                            if (isInArrear) {
+                            if (isInArrear && motion.motion_type === "general") {
                               return (
                                 <td key={lo.id} style={{ textAlign: "center" }}>
                                   <span
@@ -1123,7 +1123,7 @@ export default function AdminVoteEntryPanel({ meeting, onClose, onSuccess }: Adm
                               <td className="vote-grid-table__option-label">{opt.text}</td>
                               {selectedLotsArr.map((lo) => {
                                 const isInArrear = lo.financial_position === "in_arrear";
-                                if (isInArrear) {
+                                if (isInArrear && motion.motion_type === "general") {
                                   return (
                                     <td
                                       key={lo.id}

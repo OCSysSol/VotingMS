@@ -1345,6 +1345,89 @@ class TestSubmitBallotMultiChoice:
         assert votes[0].choice == VoteChoice.not_eligible
         assert votes[0].motion_option_id is None
 
+    async def test_in_arrear_lot_is_eligible_on_special_mc_motion(
+        self,
+        client: AsyncClient,
+        mc_building: Building,
+        db_session: AsyncSession,
+    ):
+        """In-arrear lots are eligible to vote on special multi-choice motions."""
+        from app.models import FinancialPositionSnapshot
+
+        payload = {
+            "building_id": str(mc_building.id),
+            "title": "In Arrear Special MC Meeting",
+            "meeting_at": meeting_dt().isoformat(),
+            "voting_closes_at": closing_dt().isoformat(),
+            "motions": [
+                {
+                    "title": "Special MC Motion",
+                    "display_order": 1,
+                    "motion_type": "special",
+                    "is_multi_choice": True,
+                    "option_limit": 1,
+                    "options": [
+                        {"text": "Alice", "display_order": 1},
+                        {"text": "Bob", "display_order": 2},
+                    ],
+                }
+            ],
+        }
+        create_resp = await client.post("/api/admin/general-meetings", json=payload)
+        assert create_resp.status_code == 201
+        meeting_data = create_resp.json()
+        meeting_id = uuid.UUID(meeting_data["id"])
+        mc_motion_id = meeting_data["motions"][0]["id"]
+        alice_opt_id = meeting_data["motions"][0]["options"][0]["id"]
+
+        lots_result = await db_session.execute(
+            select(LotOwner).where(LotOwner.building_id == mc_building.id).limit(1)
+        )
+        lot = lots_result.scalars().first()
+        weight_result = await db_session.execute(
+            select(GeneralMeetingLotWeight).where(
+                GeneralMeetingLotWeight.general_meeting_id == meeting_id,
+                GeneralMeetingLotWeight.lot_id == lot.id,
+            )
+        )
+        weight = weight_result.scalar_one()
+        weight.financial_position_snapshot = FinancialPositionSnapshot.in_arrear
+        await db_session.commit()
+
+        emails_result = await db_session.execute(
+            select(Person).join(lot_persons, lot_persons.c.person_id == Person.id).where(lot_persons.c.lot_id == lot.id).limit(1)
+        )
+        email = emails_result.scalars().first()
+        token = await _create_voter_session(db_session, meeting_id, email.email, mc_building.id)
+
+        submit_payload = {
+            "lot_owner_ids": [str(lot.id)],
+            "votes": [],
+            "multi_choice_votes": [
+                {"motion_id": mc_motion_id, "option_choices": [{"option_id": alice_opt_id, "choice": "for"}]}
+            ],
+        }
+        resp = await client.post(
+            f"/api/general-meeting/{meeting_id}/submit",
+            json=submit_payload,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["lots"][0]["votes"][0]["choice"] == "selected"
+
+        votes_result = await db_session.execute(
+            select(Vote).where(
+                Vote.general_meeting_id == meeting_id,
+                Vote.lot_owner_id == lot.id,
+                Vote.motion_id == uuid.UUID(mc_motion_id),
+                Vote.status == VoteStatus.submitted,
+            )
+        )
+        votes = list(votes_result.scalars().all())
+        assert len(votes) == 1
+        assert votes[0].choice == VoteChoice.selected
+        assert votes[0].motion_option_id == uuid.UUID(alice_opt_id)
+
 
 class TestMyBallotMultiChoice:
     # --- Happy path ---
@@ -3114,6 +3197,210 @@ class TestSlice10ForAgainstAbstainedTally:
         alice_for_list = voter_lists["options_for"].get(str(alice_opt_id), [])
         assert len(alice_for_list) == 1
         assert alice_for_list[0]["voter_email"] == voter_email
+
+    async def test_close_reopen_vote_detail_and_reclose_cycle(
+        self,
+        client: AsyncClient,
+        mc_meeting: dict,
+        db_session: AsyncSession,
+        mc_building: Building,
+    ):
+        """Full close -> reopen -> vote -> detail -> re-close lifecycle for MC motions.
+
+        Verifies:
+        1. Reopen resets MotionOption snapshot counts to 0 and outcome to None atomically.
+        2. While open, GET detail uses live SQL tallies and forces outcome=None even if
+           snapshot columns are manually set non-zero.
+        3. Re-closing recomputes updated outcomes reflecting post-reopen votes.
+        """
+        meeting_id = uuid.UUID(mc_meeting["id"])
+        mc_motion = next(m for m in mc_meeting["motions"] if m["is_multi_choice"])
+        gen_motion = next(m for m in mc_meeting["motions"] if not m["is_multi_choice"])
+        mc_motion_id = uuid.UUID(mc_motion["id"])
+        gen_motion_id = uuid.UUID(gen_motion["id"])
+        alice_opt_id = uuid.UUID(mc_motion["options"][0]["id"])
+        bob_opt_id = uuid.UUID(mc_motion["options"][1]["id"])
+        carol_opt_id = uuid.UUID(mc_motion["options"][2]["id"])
+
+        lots_result = await db_session.execute(
+            select(LotOwner).where(LotOwner.building_id == mc_building.id).order_by(LotOwner.lot_number)
+        )
+        lots = list(lots_result.scalars().all())
+        lot1, lot2, lot3 = lots[0], lots[1], lots[2]  # UOE: 100, 200, 300
+
+        token1 = await _create_voter_session(db_session, meeting_id, "lot1@test.com", mc_building.id)
+        token2 = await _create_voter_session(db_session, meeting_id, "lot2@test.com", mc_building.id)
+        token3 = await _create_voter_session(db_session, meeting_id, "lot3@test.com", mc_building.id)
+        await db_session.commit()
+
+        # Lot 1 votes For Alice (100); Lot 2 votes Against Alice (200) and For Bob (200)
+        r1 = await client.post(
+            f"/api/general-meeting/{meeting_id}/submit",
+            json={
+                "lot_owner_ids": [str(lot1.id)],
+                "votes": [{"motion_id": str(gen_motion_id), "choice": "yes"}],
+                "multi_choice_votes": [
+                    {"motion_id": str(mc_motion_id), "option_choices": [{"option_id": str(alice_opt_id), "choice": "for"}]}
+                ],
+            },
+            headers={"Authorization": f"Bearer {token1}"},
+        )
+        assert r1.status_code == 200
+
+        r2 = await client.post(
+            f"/api/general-meeting/{meeting_id}/submit",
+            json={
+                "lot_owner_ids": [str(lot2.id)],
+                "votes": [{"motion_id": str(gen_motion_id), "choice": "yes"}],
+                "multi_choice_votes": [
+                    {
+                        "motion_id": str(mc_motion_id),
+                        "option_choices": [
+                            {"option_id": str(alice_opt_id), "choice": "against"},
+                            {"option_id": str(bob_opt_id), "choice": "for"},
+                        ],
+                    }
+                ],
+            },
+            headers={"Authorization": f"Bearer {token2}"},
+        )
+        assert r2.status_code == 200
+
+        # Close meeting (option_limit=2 -> Bob=200 pass, Alice=100 pass, Carol=0 fail)
+        with patch("app.services.email_service.EmailService.trigger_with_retry", new_callable=AsyncMock):
+            close_resp = await client.post(f"/api/admin/general-meetings/{meeting_id}/close")
+        assert close_resp.status_code == 200
+
+        db_session.expire_all()
+        opts_after_close = (
+            await db_session.execute(
+                select(MotionOption)
+                .where(MotionOption.motion_id == mc_motion_id)
+                .order_by(MotionOption.display_order)
+            )
+        ).scalars().all()
+        by_text_close = {o.text: o for o in opts_after_close}
+        assert by_text_close["Alice"].outcome == "pass"
+        assert by_text_close["Alice"].for_voter_count == 1
+        assert int(by_text_close["Alice"].for_entitlement_sum) == 100
+        assert by_text_close["Alice"].against_voter_count == 1
+        assert int(by_text_close["Alice"].against_entitlement_sum) == 200
+        assert by_text_close["Bob"].outcome == "pass"
+        assert by_text_close["Carol"].outcome == "fail"
+
+        # Reopen meeting
+        new_close = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+        reopen_resp = await client.post(
+            f"/api/admin/general-meetings/{meeting_id}/reopen",
+            json={"voting_closes_at": new_close},
+        )
+        assert reopen_resp.status_code == 200
+        assert reopen_resp.json()["status"] == "open"
+
+        # Verify DB snapshots reset atomically to 0 and outcome=None after reopen
+        db_session.expire_all()
+        opts_after_reopen = (
+            await db_session.execute(
+                select(MotionOption)
+                .where(MotionOption.motion_id == mc_motion_id)
+                .order_by(MotionOption.display_order)
+            )
+        ).scalars().all()
+        for opt in opts_after_reopen:
+            assert opt.outcome is None
+            assert opt.for_voter_count == 0
+            assert int(opt.for_entitlement_sum) == 0
+            assert opt.against_voter_count == 0
+            assert int(opt.against_entitlement_sum) == 0
+            assert opt.abstained_voter_count == 0
+            assert int(opt.abstained_entitlement_sum) == 0
+
+        # Lot 3 votes while meeting is open: Carol=For (300), Alice=Abstained (300)
+        r3 = await client.post(
+            f"/api/general-meeting/{meeting_id}/submit",
+            json={
+                "lot_owner_ids": [str(lot3.id)],
+                "votes": [{"motion_id": str(gen_motion_id), "choice": "yes"}],
+                "multi_choice_votes": [
+                    {
+                        "motion_id": str(mc_motion_id),
+                        "option_choices": [
+                            {"option_id": str(carol_opt_id), "choice": "for"},
+                            {"option_id": str(alice_opt_id), "choice": "abstained"},
+                        ],
+                    }
+                ],
+            },
+            headers={"Authorization": f"Bearer {token3}"},
+        )
+        assert r3.status_code == 200
+
+        # Manually set stale non-zero snapshot columns + outcome on Alice while open
+        # to verify GET detail ignores snapshots while open and uses live tallies.
+        alice_row = (
+            await db_session.execute(select(MotionOption).where(MotionOption.id == alice_opt_id))
+        ).scalar_one()
+        alice_row.outcome = "fail"
+        alice_row.for_voter_count = 99
+        alice_row.for_entitlement_sum = 9999
+        alice_row.against_voter_count = 88
+        alice_row.against_entitlement_sum = 8888
+        alice_row.abstained_voter_count = 77
+        alice_row.abstained_entitlement_sum = 7777
+        await db_session.commit()
+
+        # GET detail while open must reflect live post-reopen tallies and outcome=None
+        open_detail_resp = await client.get(f"/api/admin/general-meetings/{meeting_id}")
+        assert open_detail_resp.status_code == 200
+        open_detail = open_detail_resp.json()
+        assert open_detail["status"] == "open"
+        open_mc = next(m for m in open_detail["motions"] if m["is_multi_choice"])
+        open_opts = {o["option_text"]: o for o in open_mc["tally"]["options"]}
+        assert all(o["outcome"] is None for o in open_opts.values())
+        assert open_opts["Alice"]["for_voter_count"] == 1
+        assert open_opts["Alice"]["for_entitlement_sum"] == 100
+        assert open_opts["Alice"]["against_voter_count"] == 1
+        assert open_opts["Alice"]["against_entitlement_sum"] == 200
+        assert open_opts["Alice"]["abstained_voter_count"] == 1
+        assert open_opts["Alice"]["abstained_entitlement_sum"] == 300
+        assert open_opts["Bob"]["for_voter_count"] == 1
+        assert open_opts["Bob"]["for_entitlement_sum"] == 200
+        assert open_opts["Carol"]["for_voter_count"] == 1
+        assert open_opts["Carol"]["for_entitlement_sum"] == 300
+
+        # Re-close meeting: now Carol=300 pass, Bob=200 pass, Alice=100 fail
+        with patch("app.services.email_service.EmailService.trigger_with_retry", new_callable=AsyncMock):
+            reclose_resp = await client.post(f"/api/admin/general-meetings/{meeting_id}/close")
+        assert reclose_resp.status_code == 200
+
+        closed_detail_resp = await client.get(f"/api/admin/general-meetings/{meeting_id}")
+        assert closed_detail_resp.status_code == 200
+        closed_detail = closed_detail_resp.json()
+        assert closed_detail["status"] == "closed"
+        closed_mc = next(m for m in closed_detail["motions"] if m["is_multi_choice"])
+        closed_opts = {o["option_text"]: o for o in closed_mc["tally"]["options"]}
+        assert closed_opts["Carol"]["outcome"] == "pass"
+        assert closed_opts["Bob"]["outcome"] == "pass"
+        assert closed_opts["Alice"]["outcome"] == "fail"
+
+        db_session.expire_all()
+        opts_after_reclose = (
+            await db_session.execute(
+                select(MotionOption)
+                .where(MotionOption.motion_id == mc_motion_id)
+                .order_by(MotionOption.display_order)
+            )
+        ).scalars().all()
+        by_text_reclose = {o.text: o for o in opts_after_reclose}
+        assert by_text_reclose["Carol"].outcome == "pass"
+        assert by_text_reclose["Carol"].for_voter_count == 1
+        assert int(by_text_reclose["Carol"].for_entitlement_sum) == 300
+        assert by_text_reclose["Bob"].outcome == "pass"
+        assert by_text_reclose["Alice"].outcome == "fail"
+        assert by_text_reclose["Alice"].for_voter_count == 1
+        assert int(by_text_reclose["Alice"].for_entitlement_sum) == 100
+        assert by_text_reclose["Alice"].abstained_voter_count == 1
+        assert int(by_text_reclose["Alice"].abstained_entitlement_sum) == 300
 
 
 class TestOptionTallyEntryBackwardCompat:

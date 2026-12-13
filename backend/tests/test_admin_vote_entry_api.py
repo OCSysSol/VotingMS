@@ -21,6 +21,7 @@ from app.models import (
     LotOwner,
     Motion,
     MotionOption,
+    MotionType,
     Vote,
     VoteChoice,
     VoteStatus,
@@ -265,6 +266,47 @@ class TestAdminVoteEntry:
         payload = {"entries": [{"lot_owner_id": fake_id, "votes": [], "multi_choice_votes": []}]}
         resp = await client.post(f"/api/admin/general-meetings/{agm.id}/enter-votes", json=payload)
         assert resp.status_code == 422
+
+    async def test_foreign_building_lot_owner_id_returns_422(
+        self, client: AsyncClient, db_session: AsyncSession
+    ):
+        """Real lot from Building B targeting Building A's meeting returns 422."""
+        agm_a, _, motions_a = await _setup_meeting_with_lots(db_session, "ForeignBldgA")
+        b_b = make_building("VE ForeignBldgB")
+        db_session.add(b_b)
+        await db_session.flush()
+        lo_b = make_lot_owner(b_b, "VE-FB-1")
+        db_session.add(lo_b)
+        await db_session.commit()
+        await db_session.refresh(lo_b)
+
+        payload = {
+            "entries": [
+                {
+                    "lot_owner_id": str(lo_b.id),
+                    "votes": [{"motion_id": str(motions_a[0].id), "choice": "yes"}],
+                    "multi_choice_votes": [],
+                }
+            ]
+        }
+        resp = await client.post(f"/api/admin/general-meetings/{agm_a.id}/enter-votes", json=payload)
+        assert resp.status_code == 422
+        assert str(lo_b.id) in resp.json()["detail"]
+
+        votes_result = await db_session.execute(
+            select(Vote).where(
+                Vote.general_meeting_id == agm_a.id,
+                Vote.lot_owner_id == lo_b.id,
+            )
+        )
+        assert votes_result.scalars().all() == []
+        subs_result = await db_session.execute(
+            select(BallotSubmission).where(
+                BallotSubmission.general_meeting_id == agm_a.id,
+                BallotSubmission.lot_owner_id == lo_b.id,
+            )
+        )
+        assert subs_result.scalars().all() == []
 
     async def test_not_found_meeting_returns_404(
         self, client: AsyncClient
@@ -696,6 +738,104 @@ class TestAdminVoteEntry:
         )
         vote = vote_result.scalar_one()
         assert vote.choice == VoteChoice.not_eligible
+
+    async def test_in_arrear_lot_special_multi_choice_eligible(
+        self, client: AsyncClient, db_session: AsyncSession
+    ):
+        """In-arrear lot on special multi-choice motion records selected; general MC stays not_eligible."""
+        b = make_building("VE MC SpecialInArrear")
+        db_session.add(b)
+        await db_session.flush()
+        lo = make_lot_owner(b, "VE-MCSIA1", financial_position="in_arrear")
+        db_session.add(lo)
+        await db_session.flush()
+        agm = make_open_meeting(b, "VE MC SpecialInArrear AGM")
+        db_session.add(agm)
+        await db_session.flush()
+        w = GeneralMeetingLotWeight(
+            general_meeting_id=agm.id,
+            lot_id=lo.id,
+            unit_entitlement_snapshot=lo.unit_entitlement,
+            financial_position_snapshot=FinancialPositionSnapshot.in_arrear,
+        )
+        db_session.add(w)
+        m_special = Motion(
+            general_meeting_id=agm.id,
+            title="MC Special InArrear Motion",
+            display_order=1,
+            motion_type=MotionType.special,
+            is_visible=True,
+            is_multi_choice=True,
+            option_limit=1,
+        )
+        m_general = Motion(
+            general_meeting_id=agm.id,
+            title="MC General InArrear Motion",
+            display_order=2,
+            motion_type=MotionType.general,
+            is_visible=True,
+            is_multi_choice=True,
+            option_limit=1,
+        )
+        db_session.add_all([m_special, m_general])
+        await db_session.flush()
+        opt_special = MotionOption(motion_id=m_special.id, text="Special Opt", display_order=1)
+        opt_general = MotionOption(motion_id=m_general.id, text="General Opt", display_order=1)
+        db_session.add_all([opt_special, opt_general])
+        await db_session.commit()
+        await db_session.refresh(agm)
+        await db_session.refresh(lo)
+        await db_session.refresh(m_special)
+        await db_session.refresh(m_general)
+        await db_session.refresh(opt_special)
+        await db_session.refresh(opt_general)
+
+        payload = {
+            "entries": [
+                {
+                    "lot_owner_id": str(lo.id),
+                    "votes": [],
+                    "multi_choice_votes": [
+                        {
+                            "motion_id": str(m_special.id),
+                            "option_choices": [{"option_id": str(opt_special.id), "choice": "for"}],
+                        },
+                        {
+                            "motion_id": str(m_general.id),
+                            "option_choices": [{"option_id": str(opt_general.id), "choice": "for"}],
+                        },
+                    ],
+                }
+            ]
+        }
+        resp = await client.post(f"/api/admin/general-meetings/{agm.id}/enter-votes", json=payload)
+        assert resp.status_code == 200
+        assert resp.json()["submitted_count"] == 1
+
+        await db_session.flush()
+        special_votes_res = await db_session.execute(
+            select(Vote).where(
+                Vote.general_meeting_id == agm.id,
+                Vote.lot_owner_id == lo.id,
+                Vote.motion_id == m_special.id,
+            )
+        )
+        special_votes = list(special_votes_res.scalars().all())
+        assert len(special_votes) == 1
+        assert special_votes[0].choice == VoteChoice.selected
+        assert special_votes[0].motion_option_id == opt_special.id
+
+        general_votes_res = await db_session.execute(
+            select(Vote).where(
+                Vote.general_meeting_id == agm.id,
+                Vote.lot_owner_id == lo.id,
+                Vote.motion_id == m_general.id,
+            )
+        )
+        general_votes = list(general_votes_res.scalars().all())
+        assert len(general_votes) == 1
+        assert general_votes[0].choice == VoteChoice.not_eligible
+        assert general_votes[0].motion_option_id is None
 
     async def test_submitted_by_admin_in_voter_list(
         self, client: AsyncClient, db_session: AsyncSession

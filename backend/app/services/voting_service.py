@@ -268,9 +268,11 @@ async def submit_ballot(
     direct_owner_result = await db.execute(
         select(lot_persons.c.lot_id)
         .join(Person, Person.id == lot_persons.c.person_id)
+        .join(Lot, Lot.id == lot_persons.c.lot_id)
         .where(
             lot_persons.c.lot_id.in_(lot_owner_ids),
             Person.email == voter_email,
+            Lot.building_id == general_meeting.building_id,
         )
     )
     direct_owner_ids: set[uuid.UUID] = {row[0] for row in direct_owner_result.all()}
@@ -278,9 +280,11 @@ async def submit_ballot(
     proxy_result = await db.execute(
         select(LotProxy.lot_id)
         .join(Person, Person.id == LotProxy.person_id)
+        .join(Lot, Lot.id == LotProxy.lot_id)
         .where(
             LotProxy.lot_id.in_(lot_owner_ids),
             Person.email == voter_email,
+            Lot.building_id == general_meeting.building_id,
         )
     )
     proxy_lot_ids: set[uuid.UUID] = {row[0] for row in proxy_result.all()}
@@ -465,8 +469,8 @@ async def submit_ballot(
 
             if motion.is_multi_choice:
                 # Multi-choice handling
-                if is_in_arrear:
-                    # In-arrear lots: record not_eligible for multi-choice as well
+                if is_in_arrear and motion.motion_type == MotionType.general:
+                    # In-arrear lots: record not_eligible for general multi-choice motions
                     motions_needing_not_eligible.append(motion)
                     continue
 
