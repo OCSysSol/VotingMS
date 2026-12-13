@@ -15,6 +15,8 @@ export const DEFAULT_CONFIG: TenantConfig = {
   favicon_url: FALLBACK_FAVICON_URL,
   primary_colour: "#005f73",
   support_email: "",
+  otp_email_enabled: true,
+  otp_sms_enabled: false,
 };
 
 interface BrandingContextValue {

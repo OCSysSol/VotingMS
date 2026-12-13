@@ -3,7 +3,12 @@ import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import AdminLoginPage from "../AdminLoginPage";
-import { BrandingContext, DEFAULT_CONFIG } from "../../../context/BrandingContext";
+import {
+  BrandingContext,
+  DEFAULT_CONFIG,
+  FALLBACK_LOGO_URL,
+  FALLBACK_FAVICON_URL,
+} from "../../../context/BrandingContext";
 import type { TenantConfig } from "../../../api/config";
 
 // Use vi.hoisted() so mock functions are available inside the hoisted vi.mock() factories.
@@ -49,7 +54,14 @@ vi.mock("../../../lib/auth-client", () => ({
 
 function renderPage(config: TenantConfig = DEFAULT_CONFIG, initialPath = "/admin/login") {
   return render(
-    <BrandingContext.Provider value={{ config, isLoading: false }}>
+    <BrandingContext.Provider
+      value={{
+        config,
+        isLoading: false,
+        effectiveLogoUrl: config.logo_url || FALLBACK_LOGO_URL,
+        effectiveFaviconUrl: config.favicon_url || FALLBACK_FAVICON_URL,
+      }}
+    >
       <MemoryRouter initialEntries={[initialPath]}>
         <AdminLoginPage />
       </MemoryRouter>

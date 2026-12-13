@@ -1185,6 +1185,7 @@ export const adminHandlers = [
       id: params.meetingId as string,
       status: "closed",
       closed_at: "2024-06-01T13:00:00Z",
+      voting_closes_at: "2024-06-01T13:00:00Z",
     };
     return HttpResponse.json(result);
   }),
@@ -1428,6 +1429,8 @@ export const adminHandlers = [
       favicon_url: (body as Partial<TenantConfig>).favicon_url ?? null,
       primary_colour: body.primary_colour,
       support_email: body.support_email ?? "",
+      otp_email_enabled: body.otp_email_enabled ?? configFixture.otp_email_enabled,
+      otp_sms_enabled: body.otp_sms_enabled ?? configFixture.otp_sms_enabled,
     };
     return HttpResponse.json(configFixture);
   }),

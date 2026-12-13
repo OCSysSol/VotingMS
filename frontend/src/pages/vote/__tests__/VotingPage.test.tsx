@@ -3233,7 +3233,7 @@ describe("VotingPage", () => {
         HttpResponse.json([mcMotionFixtureVoter])
       )
     );
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync });
+    const user = userEvent.setup({ advanceTimers: async (ms) => { await vi.advanceTimersByTimeAsync(ms); } });
     sessionStorage.setItem(
       `meeting_lots_${AGM_ID}`,
       JSON.stringify(["lo-e2e"])
@@ -3266,7 +3266,7 @@ describe("VotingPage", () => {
         HttpResponse.json([mcMotionFixtureVoter])
       )
     );
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync });
+    const user = userEvent.setup({ advanceTimers: async (ms) => { await vi.advanceTimersByTimeAsync(ms); } });
     sessionStorage.setItem(
       `meeting_lots_${AGM_ID}`,
       JSON.stringify(["lo-e2e"])
@@ -3379,7 +3379,7 @@ describe("VotingPage", () => {
         HttpResponse.json([mcMotionFixtureVoter])
       )
     );
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync });
+    const user = userEvent.setup({ advanceTimers: async (ms) => { await vi.advanceTimersByTimeAsync(ms); } });
     sessionStorage.setItem(
       `meeting_lots_${AGM_ID}`,
       JSON.stringify(["lo-e2e"])
