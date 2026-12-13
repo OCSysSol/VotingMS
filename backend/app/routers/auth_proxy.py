@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import urllib.parse
 
 import httpx
 from fastapi import APIRouter, Request
@@ -60,6 +61,30 @@ _FORWARD_HEADERS = frozenset({
 })
 
 
+def _normalize_auth_path(raw_path: str) -> str | None:
+    """Normalise and validate an auth proxy subpath before blocking or forwarding.
+
+    Iteratively percent-decodes up to 3 passes (stopping early once stable),
+    rejects backslashes, null bytes, and any ``..`` path segment, collapses
+    empty and ``.`` segments, and returns ``None`` if no segments remain.
+    """
+    decoded = raw_path
+    for _ in range(3):
+        unquoted = urllib.parse.unquote(decoded)
+        if unquoted == decoded:
+            break
+        decoded = unquoted
+    if "\\" in decoded or "\x00" in decoded:
+        return None
+    raw_segments = decoded.split("/")
+    if ".." in raw_segments:
+        return None
+    segments = [seg for seg in raw_segments if seg not in ("", ".")]
+    if not segments:
+        return None
+    return "/".join(segments)
+
+
 @router.api_route(
     "/api/auth/{path:path}",
     methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
@@ -77,11 +102,19 @@ async def proxy_auth(path: str, request: Request) -> Response:
     if not settings.neon_auth_base_url:
         return Response(content="Auth service not configured", status_code=503)
 
-    # Block self-registration paths — this app uses invite-only admin auth.
-    if any(path == prefix or path.startswith(prefix + "/") for prefix in _BLOCKED_PATH_PREFIXES):
+    normalized = _normalize_auth_path(path)
+    if normalized is None:
         return Response(status_code=404)
 
-    path = PATH_ALIASES.get(path, path)
+    normalized_lower = normalized.lower()
+    # Block self-registration paths — this app uses invite-only admin auth.
+    if any(
+        normalized_lower == prefix or normalized_lower.startswith(prefix + "/")
+        for prefix in _BLOCKED_PATH_PREFIXES
+    ):
+        return Response(status_code=404)
+
+    path = PATH_ALIASES.get(normalized_lower, normalized)
     target_url = f"{settings.neon_auth_base_url}/{path}"
 
     # Only forward headers in the allowlist — this blocks Vercel-injected headers

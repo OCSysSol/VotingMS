@@ -62,6 +62,7 @@ if "DATABASE_URL_UNPOOLED" in os.environ:
 _db_url = os.environ.get("DATABASE_URL", "")
 
 from app.main import app  # noqa: E402 — must come after sys.path manipulation
+from app.utils import resolve_safe_static_path  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Auto-open + auto-close on Lambda cold start (US-PS02, US-CD01).
@@ -157,9 +158,9 @@ if os.path.isdir(_dist_dir):
     async def _serve_spa(full_path: str) -> FileResponse:  # pragma: no cover
         # Serve static files that exist in the dist root (e.g. logo.png, favicon)
         # before falling back to the SPA shell.
-        candidate = os.path.join(_dist_dir, full_path)  # pragma: no cover
-        if os.path.isfile(candidate):  # pragma: no cover
-            return FileResponse(candidate)  # pragma: no cover
+        candidate = resolve_safe_static_path(_dist_dir, full_path)  # pragma: no cover
+        if candidate is not None:  # pragma: no cover
+            return FileResponse(str(candidate))  # pragma: no cover
         _, ext = os.path.splitext(full_path)  # pragma: no cover
         if ext and ext.lower() in {  # pragma: no cover
             '.png', '.jpg', '.jpeg', '.ico', '.svg', '.webp', '.gif',  # pragma: no cover

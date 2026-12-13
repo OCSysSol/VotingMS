@@ -117,6 +117,49 @@ class TestAuthProxyHappyPath:
         call_kwargs = mock_client.request.call_args.kwargs
         assert call_kwargs["url"] == "https://auth.example.com/request-password-reset"
 
+    async def test_proxy_normalizes_slashes_on_forwarded_path(self):
+        """proxy_auth collapses leading, duplicate, and trailing slashes before forwarding."""
+        upstream = _make_upstream_response()
+        mock_client = _make_httpx_client(upstream)
+        request = _make_request(method="POST")
+
+        with patch("app.routers.auth_proxy.settings") as ms, \
+             patch("app.routers.auth_proxy.httpx.AsyncClient", return_value=mock_client):
+            ms.neon_auth_base_url = "https://auth.example.com"
+            response = await proxy_auth(path="/sign-in//email/", request=request)
+
+        assert response.status_code == 200
+        call_kwargs = mock_client.request.call_args.kwargs
+        assert call_kwargs["url"] == "https://auth.example.com/sign-in/email"
+
+    async def test_proxy_normalizes_and_aliases_case_insensitive_forget_password(self):
+        """proxy_auth normalizes and lowercases path when matching PATH_ALIASES."""
+        import json as _json
+
+        upstream = _make_upstream_response()
+        mock_client = _make_httpx_client(upstream)
+        request = _make_request(
+            method="POST",
+            body=b'{"email":"admin@example.com"}',
+            headers=[
+                ("content-type", "application/json"),
+                ("x-forwarded-proto", "https"),
+                ("x-forwarded-host", "preview.example.com"),
+            ],
+        )
+
+        with patch("app.routers.auth_proxy.settings") as ms, \
+             patch("app.routers.auth_proxy.httpx.AsyncClient", return_value=mock_client):
+            ms.neon_auth_base_url = "https://auth.example.com"
+            ms.allowed_origin = ""
+            response = await proxy_auth(path="/FORGET-PASSWORD/", request=request)
+
+        assert response.status_code == 200
+        call_kwargs = mock_client.request.call_args.kwargs
+        assert call_kwargs["url"] == "https://auth.example.com/request-password-reset"
+        forwarded_body = _json.loads(call_kwargs["content"])
+        assert forwarded_body["redirectTo"] == "https://preview.example.com/admin/login"
+
     async def test_proxy_forwards_http_method(self):
         """proxy_auth forwards the request method unchanged."""
         upstream = _make_upstream_response()
@@ -583,6 +626,59 @@ class TestAuthProxyBlockedPaths:
             response = await proxy_auth(path="sign-in/email", request=request)
 
         assert response.status_code == 200
+
+    @pytest.mark.parametrize(
+        "bypass_path",
+        [
+            "/sign-up/email",
+            "//sign-up/email",
+            "./sign-up/email",
+            "foo/../sign-up/email",
+            "../sign-up",
+            "SIGN-UP/email",
+            "%73ign-up/email",
+            "%2573ign-up/email",
+            "sign-up%2femail",
+            "foo/%2e%2e/sign-up/email",
+            "sign-up\\email",
+            "sign-up\x00",
+            "",
+            "/",
+            ".",
+        ],
+        ids=[
+            "leading-slash",
+            "double-leading-slash",
+            "dot-prefix",
+            "dotdot-traversal",
+            "parent-sign-up",
+            "uppercase",
+            "single-encoded-s",
+            "double-encoded-s",
+            "encoded-slash",
+            "encoded-dotdot",
+            "backslash",
+            "null-byte",
+            "empty",
+            "root-slash",
+            "dot",
+        ],
+    )
+    async def test_blocked_and_traversal_path_variants_return_404_without_upstream_call(
+        self, bypass_path: str
+    ):
+        """proxy_auth rejects blocked, traversal, encoded, backslash, NUL, and empty paths with 404."""
+        upstream = _make_upstream_response()
+        mock_client = _make_httpx_client(upstream)
+        request = _make_request(method="POST", body=b'{"email":"a@b.com","password":"secret"}')
+
+        with patch("app.routers.auth_proxy.settings") as ms, \
+             patch("app.routers.auth_proxy.httpx.AsyncClient", return_value=mock_client):
+            ms.neon_auth_base_url = "https://auth.example.com"
+            response = await proxy_auth(path=bypass_path, request=request)
+
+        assert response.status_code == 404
+        mock_client.request.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

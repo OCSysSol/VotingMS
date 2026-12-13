@@ -18,6 +18,7 @@ from starlette.responses import Response
 from app.config import settings
 from app.logging_config import configure_logging, get_logger
 from app.routers.admin import router as admin_router, debug_unauthed_router as admin_debug_unauthed_router
+from app.utils import normalize_request_path
 
 configure_logging()
 
@@ -295,7 +296,7 @@ class AdminLoginRateLimitMiddleware(BaseHTTPMiddleware):
     _WINDOW_SECONDS = 900  # 15 minutes
 
     async def dispatch(self, request: Request, call_next):
-        if request.method != "POST" or request.url.path != self._TARGET_PATH:
+        if request.method != "POST" or normalize_request_path(request.url.path) != self._TARGET_PATH:
             return await call_next(request)
 
         from datetime import UTC, datetime, timedelta
