@@ -24,6 +24,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -35,6 +36,7 @@ from app.models import (
     Building,
     FinancialPositionSnapshot,
     LotOwner,
+    LotProxy,
     Motion,
     MotionType,
     SessionRecord,
@@ -45,7 +47,7 @@ from app.models import (
 from app.models.lot import Lot
 from app.models.lot_person import lot_persons
 from app.models.person import Person
-from tests.conftest import add_person_to_lot
+from tests.conftest import add_person_to_lot, get_or_create_person
 
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
@@ -1834,6 +1836,102 @@ class TestSubmitBallot:
                 headers={"Authorization": f"Bearer {token}"},
             )
         assert response.status_code == 403
+
+    async def test_direct_owner_cannot_submit_foreign_building_lot_returns_403(
+        self, transport, db_session: AsyncSession
+    ):
+        """Voter owning a lot in Building A and another lot in Building B cannot submit
+        Building B's lot_owner_id to Building A's meeting → 403 and zero DB rows created."""
+        b_a = make_building("Cross Building A Direct")
+        b_b = make_building("Cross Building B Direct")
+        db_session.add_all([b_a, b_b])
+        await db_session.flush()
+
+        lo_a = make_lot_owner(b_a, lot_number="CBA-1")
+        lo_b = make_lot_owner(b_b, lot_number="CBB-1")
+        db_session.add_all([lo_a, lo_b])
+        await db_session.flush()
+        await add_email(db_session, lo_a, "crossdirect@test.com")
+        await add_email(db_session, lo_b, "crossdirect@test.com")
+
+        agm_a = make_agm(b_a, title="Meeting Building A")
+        db_session.add(agm_a)
+        await db_session.flush()
+        m = Motion(general_meeting_id=agm_a.id, title="CB Motion", display_order=1)
+        db_session.add(m)
+        await db_session.flush()
+
+        token = await make_session(db_session, "crossdirect@test.com", b_a.id, agm_a.id)
+        await db_session.commit()
+
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                f"/api/general-meeting/{agm_a.id}/submit",
+                json={
+                    "lot_owner_ids": [str(lo_b.id)],
+                    "votes": [{"motion_id": str(m.id), "choice": "yes"}],
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert response.status_code == 403
+
+        votes_result = await db_session.execute(
+            select(Vote).where(Vote.general_meeting_id == agm_a.id)
+        )
+        assert votes_result.scalars().all() == []
+        subs_result = await db_session.execute(
+            select(BallotSubmission).where(BallotSubmission.general_meeting_id == agm_a.id)
+        )
+        assert subs_result.scalars().all() == []
+
+    async def test_proxy_cannot_submit_foreign_building_lot_returns_403(
+        self, transport, db_session: AsyncSession
+    ):
+        """Voter who is proxy for a lot in Building B cannot submit that lot's ID
+        to a meeting in Building A → 403 and zero DB rows created."""
+        b_a = make_building("Cross Building A Proxy")
+        b_b = make_building("Cross Building B Proxy")
+        db_session.add_all([b_a, b_b])
+        await db_session.flush()
+
+        lo_a = make_lot_owner(b_a, lot_number="CBPA-1")
+        lo_b = make_lot_owner(b_b, lot_number="CBPB-1")
+        db_session.add_all([lo_a, lo_b])
+        await db_session.flush()
+        await add_email(db_session, lo_a, "crossproxy@test.com")
+        proxy_person = await get_or_create_person(db_session, "crossproxy@test.com")
+        db_session.add(LotProxy(lot_id=lo_b.id, person_id=proxy_person.id))
+        await db_session.flush()
+
+        agm_a = make_agm(b_a, title="Meeting Building A Proxy")
+        db_session.add(agm_a)
+        await db_session.flush()
+        m = Motion(general_meeting_id=agm_a.id, title="CBP Motion", display_order=1)
+        db_session.add(m)
+        await db_session.flush()
+
+        token = await make_session(db_session, "crossproxy@test.com", b_a.id, agm_a.id)
+        await db_session.commit()
+
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                f"/api/general-meeting/{agm_a.id}/submit",
+                json={
+                    "lot_owner_ids": [str(lo_b.id)],
+                    "votes": [{"motion_id": str(m.id), "choice": "yes"}],
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert response.status_code == 403
+
+        votes_result = await db_session.execute(
+            select(Vote).where(Vote.general_meeting_id == agm_a.id)
+        )
+        assert votes_result.scalars().all() == []
+        subs_result = await db_session.execute(
+            select(BallotSubmission).where(BallotSubmission.general_meeting_id == agm_a.id)
+        )
+        assert subs_result.scalars().all() == []
 
     # --- Edge cases ---
 

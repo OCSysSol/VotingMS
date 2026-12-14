@@ -2821,6 +2821,7 @@ class TestSubmitBallot:
         # Build a mock open GeneralMeeting
         mock_meeting = MagicMock()
         mock_meeting.id = general_meeting_id
+        mock_meeting.building_id = agm.building_id
         mock_meeting.status = GeneralMeetingStatus.open
         mock_meeting.voting_closes_at = agm.voting_closes_at
         mock_meeting.meeting_at = agm.meeting_at
@@ -2945,6 +2946,7 @@ class TestSubmitBallot:
 
         mock_meeting = MagicMock()
         mock_meeting.id = general_meeting_id
+        mock_meeting.building_id = agm.building_id
         mock_meeting.status = GeneralMeetingStatus.open
         mock_meeting.voting_closes_at = agm.voting_closes_at
         mock_meeting.meeting_at = agm.meeting_at

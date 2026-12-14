@@ -2690,10 +2690,10 @@ async def get_general_meeting_detail(general_meeting_id: uuid.UUID, db: AsyncSes
                     lot_id for lot_id, choice_s, opt_id in motion_vote_rows
                     if opt_id == opt.id and choice_s == "abstained"
                 }
-                # Use stored snapshot values when available (post-close), fall back to SQL aggregation
-                for_vc, for_es = (int(opt.for_voter_count), int(opt.for_entitlement_sum)) if opt.for_voter_count else tally_map.get((motion.id, "selected", opt.id), (0, 0))  # type: ignore[assignment]
-                against_vc, against_es = (int(opt.against_voter_count), int(opt.against_entitlement_sum)) if opt.against_voter_count else tally_map.get((motion.id, "against", opt.id), (0, 0))  # type: ignore[assignment]
-                abstained_vc, abstained_es = (int(opt.abstained_voter_count), int(opt.abstained_entitlement_sum)) if opt.abstained_voter_count else tally_map.get((motion.id, "abstained", opt.id), (0, 0))  # type: ignore[assignment]
+                # Use stored snapshot values when closed (post-close), fall back to SQL aggregation while open
+                for_vc, for_es = (int(opt.for_voter_count), int(opt.for_entitlement_sum)) if (is_closed and opt.for_voter_count) else tally_map.get((motion.id, "selected", opt.id), (0, 0))  # type: ignore[assignment]
+                against_vc, against_es = (int(opt.against_voter_count), int(opt.against_entitlement_sum)) if (is_closed and opt.against_voter_count) else tally_map.get((motion.id, "against", opt.id), (0, 0))  # type: ignore[assignment]
+                abstained_vc, abstained_es = (int(opt.abstained_voter_count), int(opt.abstained_entitlement_sum)) if (is_closed and opt.abstained_voter_count) else tally_map.get((motion.id, "abstained", opt.id), (0, 0))  # type: ignore[assignment]
                 option_tallies.append({
                     "option_id": opt.id,
                     "option_text": opt.text,
@@ -2707,7 +2707,7 @@ async def get_general_meeting_detail(general_meeting_id: uuid.UUID, db: AsyncSes
                     # Backward-compatible aliases
                     "voter_count": for_vc,
                     "entitlement_sum": for_es,
-                    "outcome": opt.outcome,
+                    "outcome": opt.outcome if is_closed else None,
                 })
                 option_for_voter_lists[str(opt.id)] = _lots(opt_for_ids, "selected", motion.id)
                 option_against_voter_lists[str(opt.id)] = _lots(opt_against_ids, "against", motion.id)
@@ -3679,10 +3679,27 @@ async def reopen_general_meeting(
         )
         .values(voting_closed_at=None, closed_by_meeting=False)
     )
+    mc_motion_ids_subq = select(Motion.id).where(
+        Motion.general_meeting_id == general_meeting_id,
+        Motion.is_multi_choice == True,  # noqa: E712
+    )
+    await db.execute(
+        update(MotionOption)
+        .where(MotionOption.motion_id.in_(mc_motion_ids_subq))
+        .values(
+            outcome=None,
+            for_voter_count=0,
+            for_entitlement_sum=0,
+            against_voter_count=0,
+            against_entitlement_sum=0,
+            abstained_voter_count=0,
+            abstained_entitlement_sum=0,
+        )
+        .execution_options(synchronize_session=False)
+    )
 
     await db.commit()
     await db.refresh(meeting)
-    await compute_multi_choice_outcomes(general_meeting_id, db)
     logger.info("meeting_reopened", agm_id=str(general_meeting_id), voting_closes_at=new_close_time.isoformat())
     return meeting
 
@@ -4740,7 +4757,7 @@ async def enter_votes_for_meeting(
     - If a lot already has a real (non-absent) BallotSubmission, it is skipped
       (app-submitted ballots take precedence); skipped_count is incremented.
     - For each submitted lot, all visible motions are recorded:
-        * in-arrear lots: not_eligible for general/multi_choice; normal for special
+        * in-arrear lots: not_eligible for general (including general multi-choice); normal for special (including special multi-choice)
         * inline vote provided → use that choice
         * no inline vote provided → abstained
         * multi-choice options provided → validate option_ids and option_limit
@@ -4771,9 +4788,12 @@ async def enter_votes_for_meeting(
     if not lot_owner_ids:
         return {"submitted_count": 0, "skipped_count": 0}
 
-    # Validate all lot_owner_ids exist in the DB
+    # Validate all lot_owner_ids exist in the DB and belong to this meeting's building
     lo_result = await db.execute(
-        select(Lot.id).where(Lot.id.in_(lot_owner_ids))
+        select(Lot.id).where(
+            Lot.id.in_(lot_owner_ids),
+            Lot.building_id == meeting.building_id,
+        )
     )
     found_ids: set[uuid.UUID] = {row[0] for row in lo_result.all()}
     unknown = [str(lid) for lid in lot_owner_ids if lid not in found_ids]
@@ -4947,7 +4967,7 @@ async def enter_votes_for_meeting(
             motion_type = motion.motion_type.value if hasattr(motion.motion_type, "value") else motion.motion_type
 
             if motion.is_multi_choice:
-                if is_in_arrear:
+                if is_in_arrear and motion_type == "general":
                     votes_to_add.append(Vote(
                         general_meeting_id=general_meeting_id,
                         motion_id=motion.id,

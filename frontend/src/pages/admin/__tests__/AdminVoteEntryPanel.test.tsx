@@ -949,6 +949,105 @@ describe("AdminVoteEntryPanel — multi-choice For/Against/Abstain (US-AVE2-01)"
     });
   });
 
+  it("in-arrear lot can vote on special multi-choice motion and submits multi_choice_votes", async () => {
+    let capturedBody: unknown;
+    server.use(
+      http.get("http://localhost/api/admin/buildings/:buildingId/lot-owners", () => {
+        return HttpResponse.json([
+          {
+            id: "lo-arrear-special-mc",
+            building_id: "b1",
+            lot_number: "4D",
+            emails: ["arrear2@example.com"],
+            unit_entitlement: 50,
+            financial_position: "in_arrear",
+            proxy_email: null,
+          },
+        ]);
+      }),
+      http.post(
+        "http://localhost/api/admin/general-meetings/:meetingId/enter-votes",
+        async ({ request }) => {
+          capturedBody = await request.json();
+          return HttpResponse.json({ submitted_count: 1, skipped_count: 0 });
+        }
+      )
+    );
+    const specialMcMeeting: GeneralMeetingDetail = {
+      ...ADMIN_MEETING_DETAIL_MC_VOTE_ENTRY,
+      motions: [
+        {
+          ...ADMIN_MEETING_DETAIL_MC_VOTE_ENTRY.motions[0],
+          id: "mc-special-m1",
+          title: "Special Multi-Choice Motion",
+          motion_number: "1",
+          display_order: 1,
+          motion_type: "special",
+          is_multi_choice: true,
+        },
+      ],
+    };
+    const onSuccess = vi.fn();
+    const user = userEvent.setup();
+    renderPanel({ meeting: specialMcMeeting, onSuccess });
+    await waitFor(() => {
+      expect(screen.getByLabelText("Select lot 4D")).toBeInTheDocument();
+    });
+    await user.click(screen.getByLabelText("Select lot 4D"));
+    await user.click(screen.getByText("Proceed to vote entry (1 lot)"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "For option Alice lot 4D" })).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("In arrear")).toBeInTheDocument();
+    expect(screen.queryByText("Not eligible")).not.toBeInTheDocument();
+    expect(screen.queryByText("—")).not.toBeInTheDocument();
+
+    const forAliceBtn = screen.getByRole("button", { name: "For option Alice lot 4D" });
+    const againstAliceBtn = screen.getByRole("button", { name: "Against option Alice lot 4D" });
+    const abstainAliceBtn = screen.getByRole("button", { name: "Abstain option Alice lot 4D" });
+    expect(forAliceBtn).not.toBeDisabled();
+    expect(againstAliceBtn).not.toBeDisabled();
+    expect(abstainAliceBtn).not.toBeDisabled();
+
+    await user.click(forAliceBtn);
+    expect(forAliceBtn).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(screen.getByRole("button", { name: /Submit votes/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Submit floor votes?" });
+    expect(dialog).toHaveTextContent("1. Special Multi-Choice Motion");
+    expect(dialog).toHaveTextContent("Alice: For");
+    expect(dialog).not.toHaveTextContent("Not eligible");
+
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => {
+      expect(capturedBody).toBeDefined();
+    });
+    const body = capturedBody as {
+      entries: Array<{
+        lot_owner_id: string;
+        votes: unknown[];
+        multi_choice_votes: Array<{
+          motion_id: string;
+          option_choices: Array<{ option_id: string; choice: string }>;
+        }>;
+      }>;
+    };
+    expect(body.entries).toHaveLength(1);
+    expect(body.entries[0].lot_owner_id).toBe("lo-arrear-special-mc");
+    expect(body.entries[0].votes).toHaveLength(0);
+    expect(body.entries[0].multi_choice_votes).toEqual([
+      {
+        motion_id: "mc-special-m1",
+        option_choices: [{ option_id: "mc-entry-opt-a", choice: "for" }],
+      },
+    ]);
+    await waitFor(() => {
+      expect(onSuccess).toHaveBeenCalled();
+    });
+  });
+
   it("blank options are not included in option_choices submission", async () => {
     let capturedBody: unknown;
     server.use(
