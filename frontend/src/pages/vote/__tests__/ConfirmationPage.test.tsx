@@ -7,7 +7,12 @@ import { http, HttpResponse } from "msw";
 import { server } from "../../../../tests/msw/server";
 import { ConfirmationPage } from "../ConfirmationPage";
 import { AGM_ID } from "../../../../tests/msw/handlers";
-import { BrandingContext, DEFAULT_CONFIG } from "../../../context/BrandingContext";
+import {
+  BrandingContext,
+  DEFAULT_CONFIG,
+  FALLBACK_LOGO_URL,
+  FALLBACK_FAVICON_URL,
+} from "../../../context/BrandingContext";
 
 const BASE = "http://localhost";
 
@@ -20,7 +25,14 @@ vi.mock("react-router-dom", async () => {
 function renderPage(meetingId = AGM_ID, supportEmail = "") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
-    <BrandingContext.Provider value={{ config: { ...DEFAULT_CONFIG, support_email: supportEmail }, isLoading: false }}>
+    <BrandingContext.Provider
+      value={{
+        config: { ...DEFAULT_CONFIG, support_email: supportEmail },
+        isLoading: false,
+        effectiveLogoUrl: FALLBACK_LOGO_URL,
+        effectiveFaviconUrl: FALLBACK_FAVICON_URL,
+      }}
+    >
       <QueryClientProvider client={qc}>
         <MemoryRouter initialEntries={[`/vote/${meetingId}/confirmation`]}>
           <Routes>

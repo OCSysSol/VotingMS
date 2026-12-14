@@ -1355,10 +1355,10 @@ describe("VotingPage", () => {
     // Captures the actual HTTP request body sent to the server.
     // Asserts: votes array must not contain MOTION_ID_1 (already_voted=true)
     // and must not contain any entry with choice="selected" (MC sentinel).
-    let capturedBody: Record<string, unknown> | null = null;
+    const captured: { body: Record<string, unknown> | null } = { body: null };
     server.use(
       http.post(`${BASE}/api/general-meeting/${AGM_ID}/submit`, async ({ request }) => {
-        capturedBody = await request.json() as Record<string, unknown>;
+        captured.body = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({
           submitted: true,
           lots: [{ lot_owner_id: "lo1", lot_number: "1", votes: [] }],
@@ -1426,10 +1426,10 @@ describe("VotingPage", () => {
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Submit ballot" }));
 
     await waitFor(() => {
-      expect(capturedBody).not.toBeNull();
+      expect(captured.body).not.toBeNull();
     });
 
-    const votes = (capturedBody as { votes: Array<{ motion_id: string; choice: string }> }).votes;
+    const votes = (captured.body as { votes: Array<{ motion_id: string; choice: string }> }).votes;
     // Already-voted motion must NOT appear in the POST body
     const motionIds = votes.map((v) => v.motion_id);
     expect(motionIds).not.toContain(MOTION_ID_1);
@@ -3233,7 +3233,7 @@ describe("VotingPage", () => {
         HttpResponse.json([mcMotionFixtureVoter])
       )
     );
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync });
+    const user = userEvent.setup({ advanceTimers: async (ms) => { await vi.advanceTimersByTimeAsync(ms); } });
     sessionStorage.setItem(
       `meeting_lots_${AGM_ID}`,
       JSON.stringify(["lo-e2e"])
@@ -3266,7 +3266,7 @@ describe("VotingPage", () => {
         HttpResponse.json([mcMotionFixtureVoter])
       )
     );
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync });
+    const user = userEvent.setup({ advanceTimers: async (ms) => { await vi.advanceTimersByTimeAsync(ms); } });
     sessionStorage.setItem(
       `meeting_lots_${AGM_ID}`,
       JSON.stringify(["lo-e2e"])
@@ -3379,7 +3379,7 @@ describe("VotingPage", () => {
         HttpResponse.json([mcMotionFixtureVoter])
       )
     );
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync });
+    const user = userEvent.setup({ advanceTimers: async (ms) => { await vi.advanceTimersByTimeAsync(ms); } });
     sessionStorage.setItem(
       `meeting_lots_${AGM_ID}`,
       JSON.stringify(["lo-e2e"])

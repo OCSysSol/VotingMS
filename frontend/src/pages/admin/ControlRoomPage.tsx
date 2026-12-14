@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { authClient } from "../../lib/auth-client";
 import { getSubscription, updateSubscription } from "../../api/subscription";
-import type { SubscriptionResponse } from "../../api/subscription";
 import { listBuildings } from "../../api/admin";
 import { unarchiveBuilding } from "../../api/subscription";
 import type { Building } from "../../types";
@@ -23,7 +22,6 @@ export default function ControlRoomPage() {
   // ---------------------------------------------------------------------------
   // Subscription section
   // ---------------------------------------------------------------------------
-  const [subscription, setSubscription] = useState<SubscriptionResponse | null>(null);
   const [subLoading, setSubLoading] = useState(true);
   const [subError, setSubError] = useState("");
   const [tierName, setTierName] = useState("");
@@ -35,7 +33,6 @@ export default function ControlRoomPage() {
   useEffect(() => {
     getSubscription()
       .then((data) => {
-        setSubscription(data);
         setTierName(data.tier_name ?? "");
         setBuildingLimitInput(data.building_limit !== null ? String(data.building_limit) : "");
       })
@@ -54,11 +51,10 @@ export default function ControlRoomPage() {
     setSubSaving(true);
     try {
       const limit = buildingLimitInput.trim() === "" ? null : parseInt(buildingLimitInput, 10);
-      const updated = await updateSubscription({
+      await updateSubscription({
         tier_name: tierName.trim() || null,
         building_limit: limit,
       });
-      setSubscription(updated);
       setSubSaveSuccess(true);
       setTimeout(() => setSubSaveSuccess(false), 3000);
     } catch (err) {

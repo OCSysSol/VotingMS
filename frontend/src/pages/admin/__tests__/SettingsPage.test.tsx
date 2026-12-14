@@ -2549,10 +2549,10 @@ describe("SettingsPage", () => {
   });
 
   it("SMS save with twilio provider: includes twilio fields in payload", async () => {
-    let capturedBody: Record<string, unknown> | null = null;
+    const captured: { body: Record<string, unknown> | null } = { body: null };
     server.use(
       http.put(`${BASE}/api/admin/config/sms`, async ({ request }) => {
-        capturedBody = await request.json() as Record<string, unknown>;
+        captured.body = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({
           sms_enabled: true,
           sms_provider: "twilio",
@@ -2579,18 +2579,18 @@ describe("SettingsPage", () => {
     await user.type(screen.getByLabelText("Auth token"), "secret-token");
     await user.type(screen.getByLabelText("From number"), "+61411111111");
     await user.click(screen.getByTestId("sms-save-btn"));
-    await waitFor(() => expect(capturedBody).not.toBeNull());
-    expect(capturedBody?.sms_provider).toBe("twilio");
-    expect(capturedBody?.sms_twilio_account_sid).toBe("AC999");
-    expect(capturedBody?.sms_twilio_auth_token).toBe("secret-token");
-    expect(capturedBody?.sms_twilio_from_number).toBe("+61411111111");
+    await waitFor(() => expect(captured.body).not.toBeNull());
+    expect(captured.body?.sms_provider).toBe("twilio");
+    expect(captured.body?.sms_twilio_account_sid).toBe("AC999");
+    expect(captured.body?.sms_twilio_auth_token).toBe("secret-token");
+    expect(captured.body?.sms_twilio_from_number).toBe("+61411111111");
   });
 
   it("SMS save with smtp2go provider: includes smtp2go fields in payload", async () => {
-    let capturedBody: Record<string, unknown> | null = null;
+    const captured: { body: Record<string, unknown> | null } = { body: null };
     server.use(
       http.put(`${BASE}/api/admin/config/sms`, async ({ request }) => {
-        capturedBody = await request.json() as Record<string, unknown>;
+        captured.body = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({
           sms_enabled: true,
           sms_provider: "smtp2go",
@@ -2616,17 +2616,17 @@ describe("SettingsPage", () => {
     await user.type(screen.getByLabelText("API key"), "my-api-key");
     await user.type(screen.getByLabelText("Sender number"), "+61400001111");
     await user.click(screen.getByTestId("sms-save-btn"));
-    await waitFor(() => expect(capturedBody).not.toBeNull());
-    expect(capturedBody?.sms_provider).toBe("smtp2go");
-    expect(capturedBody?.sms_smtp2go_api_key).toBe("my-api-key");
-    expect(capturedBody?.sms_from_number).toBe("+61400001111");
+    await waitFor(() => expect(captured.body).not.toBeNull());
+    expect(captured.body?.sms_provider).toBe("smtp2go");
+    expect(captured.body?.sms_smtp2go_api_key).toBe("my-api-key");
+    expect(captured.body?.sms_from_number).toBe("+61400001111");
   });
 
   it("SMS save with clicksend provider: includes clicksend fields in payload", async () => {
-    let capturedBody: Record<string, unknown> | null = null;
+    const captured: { body: Record<string, unknown> | null } = { body: null };
     server.use(
       http.put(`${BASE}/api/admin/config/sms`, async ({ request }) => {
-        capturedBody = await request.json() as Record<string, unknown>;
+        captured.body = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({
           sms_enabled: true,
           sms_provider: "clicksend",
@@ -2654,18 +2654,18 @@ describe("SettingsPage", () => {
     await user.type(within(smsPanel).getByLabelText("API key"), "cs-api-key");
     await user.type(within(smsPanel).getByLabelText("From number"), "+61400002222");
     await user.click(screen.getByTestId("sms-save-btn"));
-    await waitFor(() => expect(capturedBody).not.toBeNull());
-    expect(capturedBody?.sms_provider).toBe("clicksend");
-    expect(capturedBody?.sms_clicksend_username).toBe("user@example.com");
-    expect(capturedBody?.sms_clicksend_api_key).toBe("cs-api-key");
-    expect(capturedBody?.sms_clicksend_from_number).toBe("+61400002222");
+    await waitFor(() => expect(captured.body).not.toBeNull());
+    expect(captured.body?.sms_provider).toBe("clicksend");
+    expect(captured.body?.sms_clicksend_username).toBe("user@example.com");
+    expect(captured.body?.sms_clicksend_api_key).toBe("cs-api-key");
+    expect(captured.body?.sms_clicksend_from_number).toBe("+61400002222");
   });
 
   it("SMS save with webhook provider: includes webhook fields in payload", async () => {
-    let capturedBody: Record<string, unknown> | null = null;
+    const captured: { body: Record<string, unknown> | null } = { body: null };
     server.use(
       http.put(`${BASE}/api/admin/config/sms`, async ({ request }) => {
-        capturedBody = await request.json() as Record<string, unknown>;
+        captured.body = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({
           sms_enabled: true,
           sms_provider: "webhook",
@@ -2691,10 +2691,10 @@ describe("SettingsPage", () => {
     await user.type(screen.getByLabelText("Webhook URL"), "https://example.com/sms");
     await user.type(screen.getByLabelText("Webhook secret (optional)"), "my-secret");
     await user.click(screen.getByTestId("sms-save-btn"));
-    await waitFor(() => expect(capturedBody).not.toBeNull());
-    expect(capturedBody?.sms_provider).toBe("webhook");
-    expect(capturedBody?.sms_webhook_url).toBe("https://example.com/sms");
-    expect(capturedBody?.sms_webhook_secret).toBe("my-secret");
+    await waitFor(() => expect(captured.body).not.toBeNull());
+    expect(captured.body?.sms_provider).toBe("webhook");
+    expect(captured.body?.sms_webhook_url).toBe("https://example.com/sms");
+    expect(captured.body?.sms_webhook_secret).toBe("my-secret");
   });
 
   it("getSmsConfig load failure shows error message", async () => {
@@ -2710,10 +2710,10 @@ describe("SettingsPage", () => {
   });
 
   it("SMS save with smtp2go: omits api_key from payload when field is empty", async () => {
-    let capturedBody: Record<string, unknown> | null = null;
+    const captured: { body: Record<string, unknown> | null } = { body: null };
     server.use(
       http.put(`${BASE}/api/admin/config/sms`, async ({ request }) => {
-        capturedBody = await request.json() as Record<string, unknown>;
+        captured.body = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({
           sms_enabled: true, sms_provider: "smtp2go",
           sms_smtp2go_api_key_is_set: true, sms_from_number: "+61400001111",
@@ -2733,15 +2733,15 @@ describe("SettingsPage", () => {
     // Leave API key empty — tests the falsy branch
     await user.type(within(smsPanel).getByLabelText("Sender number"), "+61400001111");
     await user.click(screen.getByTestId("sms-save-btn"));
-    await waitFor(() => expect(capturedBody).not.toBeNull());
-    expect(capturedBody?.sms_smtp2go_api_key).toBeUndefined();
+    await waitFor(() => expect(captured.body).not.toBeNull());
+    expect(captured.body?.sms_smtp2go_api_key).toBeUndefined();
   });
 
   it("SMS save with twilio: omits auth_token from payload when field is empty", async () => {
-    let capturedBody: Record<string, unknown> | null = null;
+    const captured: { body: Record<string, unknown> | null } = { body: null };
     server.use(
       http.put(`${BASE}/api/admin/config/sms`, async ({ request }) => {
-        capturedBody = await request.json() as Record<string, unknown>;
+        captured.body = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({
           sms_enabled: true, sms_provider: "twilio",
           sms_smtp2go_api_key_is_set: false, sms_from_number: null,
@@ -2762,15 +2762,15 @@ describe("SettingsPage", () => {
     // Leave auth token empty — tests the falsy branch
     await user.type(within(smsPanel).getByLabelText("From number"), "+61400001111");
     await user.click(screen.getByTestId("sms-save-btn"));
-    await waitFor(() => expect(capturedBody).not.toBeNull());
-    expect(capturedBody?.sms_twilio_auth_token).toBeUndefined();
+    await waitFor(() => expect(captured.body).not.toBeNull());
+    expect(captured.body?.sms_twilio_auth_token).toBeUndefined();
   });
 
   it("SMS save with clicksend: omits api_key from payload when field is empty", async () => {
-    let capturedBody: Record<string, unknown> | null = null;
+    const captured: { body: Record<string, unknown> | null } = { body: null };
     server.use(
       http.put(`${BASE}/api/admin/config/sms`, async ({ request }) => {
-        capturedBody = await request.json() as Record<string, unknown>;
+        captured.body = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({
           sms_enabled: true, sms_provider: "clicksend",
           sms_smtp2go_api_key_is_set: false, sms_from_number: null,
@@ -2791,15 +2791,15 @@ describe("SettingsPage", () => {
     // Leave API key empty — tests the falsy branch
     await user.type(within(smsPanel).getByLabelText("From number"), "+61400002222");
     await user.click(screen.getByTestId("sms-save-btn"));
-    await waitFor(() => expect(capturedBody).not.toBeNull());
-    expect(capturedBody?.sms_clicksend_api_key).toBeUndefined();
+    await waitFor(() => expect(captured.body).not.toBeNull());
+    expect(captured.body?.sms_clicksend_api_key).toBeUndefined();
   });
 
   it("SMS save with webhook: omits secret from payload when field is empty", async () => {
-    let capturedBody: Record<string, unknown> | null = null;
+    const captured: { body: Record<string, unknown> | null } = { body: null };
     server.use(
       http.put(`${BASE}/api/admin/config/sms`, async ({ request }) => {
-        capturedBody = await request.json() as Record<string, unknown>;
+        captured.body = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({
           sms_enabled: true, sms_provider: "webhook",
           sms_smtp2go_api_key_is_set: false, sms_from_number: null,
@@ -2819,8 +2819,8 @@ describe("SettingsPage", () => {
     await user.type(within(smsPanel).getByLabelText("Webhook URL"), "https://example.com/sms");
     // Leave secret empty — tests the falsy branch
     await user.click(screen.getByTestId("sms-save-btn"));
-    await waitFor(() => expect(capturedBody).not.toBeNull());
-    expect(capturedBody?.sms_webhook_secret).toBeUndefined();
+    await waitFor(() => expect(captured.body).not.toBeNull());
+    expect(captured.body?.sms_webhook_secret).toBeUndefined();
   });
 
   it("SMS save error uses fallback message for non-Error thrown value", async () => {

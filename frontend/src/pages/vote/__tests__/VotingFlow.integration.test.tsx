@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { server } from "../../../../tests/msw/server";
 import App from "../../../App";
-import { AGM_ID, BUILDING_ID } from "../../../../tests/msw/handlers";
+import { AGM_ID } from "../../../../tests/msw/handlers";
 
 const mockNavigate = vi.fn();
 vi.mock("react-router-dom", async () => {

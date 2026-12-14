@@ -10,7 +10,7 @@ interface AuthFormProps {
   error?: string;
   smsChannel?: boolean;
   phoneHint?: string | null;
-  triggerRef?: React.RefObject<HTMLButtonElement>;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
 export function AuthForm({
