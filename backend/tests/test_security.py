@@ -1263,3 +1263,199 @@ class TestStructuredLoggingAdminService:
             l.get("event") == "meeting_closed" and "lot_count" in l
             for l in info_logs
         )
+
+
+# ---------------------------------------------------------------------------
+# Path traversal & path normalisation hardening (app.utils)
+# ---------------------------------------------------------------------------
+
+
+class TestResolveSafeStaticPath:
+    """Unit tests for resolve_safe_static_path() against traversal and symlinks."""
+
+    # --- Happy path ---
+
+    def test_valid_file_in_dist_root(self, tmp_path: Path):
+        """A file directly inside dist_dir resolves to its canonical Path."""
+        from app.utils import resolve_safe_static_path
+
+        logo = tmp_path / "logo.png"
+        logo.write_bytes(b"png-bytes")
+
+        result = resolve_safe_static_path(tmp_path, "logo.png")
+        assert result == logo.resolve()
+
+    def test_valid_nested_file_with_str_dist_dir(self, tmp_path: Path):
+        """A nested file inside dist_dir resolves when dist_dir is passed as a str."""
+        from app.utils import resolve_safe_static_path
+
+        nested_dir = tmp_path / "assets" / "img"
+        nested_dir.mkdir(parents=True)
+        icon = nested_dir / "favicon.ico"
+        icon.write_bytes(b"ico-bytes")
+
+        result = resolve_safe_static_path(str(tmp_path), "assets/img/favicon.ico")
+        assert result == icon.resolve()
+
+    # --- Input validation ---
+
+    def test_empty_path_returns_none(self, tmp_path: Path):
+        """Empty full_path returns None rather than resolving to dist_dir."""
+        from app.utils import resolve_safe_static_path
+
+        assert resolve_safe_static_path(tmp_path, "") is None
+
+    def test_dot_path_returns_none(self, tmp_path: Path):
+        """'.' resolves to dist_dir itself and must return None."""
+        from app.utils import resolve_safe_static_path
+
+        assert resolve_safe_static_path(tmp_path, ".") is None
+
+    def test_subdirectory_path_returns_none(self, tmp_path: Path):
+        """A path naming an existing subdirectory (not a file) returns None."""
+        from app.utils import resolve_safe_static_path
+
+        (tmp_path / "subdir").mkdir()
+        assert resolve_safe_static_path(tmp_path, "subdir") is None
+
+    def test_missing_file_returns_none(self, tmp_path: Path):
+        """A non-existent file inside dist_dir returns None."""
+        from app.utils import resolve_safe_static_path
+
+        assert resolve_safe_static_path(tmp_path, "missing.png") is None
+
+    def test_leading_slash_returns_none(self, tmp_path: Path):
+        """Absolute-looking paths with one or two leading slashes return None."""
+        from app.utils import resolve_safe_static_path
+
+        assert resolve_safe_static_path(tmp_path, "/etc/passwd") is None
+        assert resolve_safe_static_path(tmp_path, "//etc/passwd") is None
+
+    def test_backslash_returns_none(self, tmp_path: Path):
+        """Paths containing backslashes return None."""
+        from app.utils import resolve_safe_static_path
+
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        (sub / "file").write_text("ok")
+
+        assert resolve_safe_static_path(tmp_path, "sub\\file") is None
+
+    def test_null_byte_returns_none(self, tmp_path: Path):
+        """Paths containing NUL bytes return None without raising ValueError."""
+        from app.utils import resolve_safe_static_path
+
+        assert resolve_safe_static_path(tmp_path, "a\x00b") is None
+
+    # --- Boundary values / Edge cases ---
+
+    def test_parent_traversal_returns_none(self, tmp_path: Path):
+        """'../secret.txt' escaping dist_dir returns None even if the target exists."""
+        from app.utils import resolve_safe_static_path
+
+        dist = tmp_path / "dist"
+        dist.mkdir()
+        (tmp_path / "secret.txt").write_text("sensitive")
+
+        assert resolve_safe_static_path(dist, "../secret.txt") is None
+
+    def test_nested_parent_traversal_returns_none(self, tmp_path: Path):
+        """'sub/../../secret.txt' escaping dist_dir returns None even if sub and target exist."""
+        from app.utils import resolve_safe_static_path
+
+        dist = tmp_path / "dist"
+        (dist / "sub").mkdir(parents=True)
+        (tmp_path / "secret.txt").write_text("sensitive")
+
+        assert resolve_safe_static_path(dist, "sub/../../secret.txt") is None
+
+    def test_symlink_pointing_outside_dist_dir_returns_none(self, tmp_path: Path):
+        """A symlink inside dist_dir targeting a file outside dist_dir returns None."""
+        from app.utils import resolve_safe_static_path
+
+        dist = tmp_path / "dist"
+        dist.mkdir()
+        outside_file = tmp_path / "outside.txt"
+        outside_file.write_text("sensitive")
+
+        escape_link = dist / "escape.txt"
+        escape_link.symlink_to(outside_file)
+
+        assert resolve_safe_static_path(dist, "escape.txt") is None
+
+
+class TestNormalizeRequestPath:
+    """Unit tests for normalize_request_path()."""
+
+    # --- Happy path ---
+
+    def test_canonical_path_unchanged(self):
+        """A canonical lowercase path passes through unchanged."""
+        from app.utils import normalize_request_path
+
+        assert normalize_request_path("/api/auth/sign-in/email") == "/api/auth/sign-in/email"
+
+    def test_strips_trailing_slash(self):
+        """Trailing slashes are stripped from non-root paths."""
+        from app.utils import normalize_request_path
+
+        assert normalize_request_path("/api/auth/sign-in/email/") == "/api/auth/sign-in/email"
+
+    # --- Boundary values ---
+
+    def test_root_path_preserved(self):
+        """The root path '/' remains '/'."""
+        from app.utils import normalize_request_path
+
+        assert normalize_request_path("/") == "/"
+
+    def test_empty_path_normalizes_to_root(self):
+        """An empty string normalizes to '/'."""
+        from app.utils import normalize_request_path
+
+        assert normalize_request_path("") == "/"
+
+    # --- Input validation / Edge cases ---
+
+    def test_collapses_double_and_triple_leading_and_inner_slashes(self):
+        """Leading // and /// as well as duplicate inner slashes collapse to single '/'."""
+        from app.utils import normalize_request_path
+
+        assert normalize_request_path("//api/auth//sign-in/email/") == "/api/auth/sign-in/email"
+        assert normalize_request_path("///api///auth/sign-in/email") == "/api/auth/sign-in/email"
+
+    def test_resolves_dot_and_dotdot_segments(self):
+        """'./' and 'foo/../' segments are resolved cleanly."""
+        from app.utils import normalize_request_path
+
+        assert normalize_request_path("./api/auth/sign-in/email") == "/api/auth/sign-in/email"
+        assert normalize_request_path("/api/auth/./sign-in/email") == "/api/auth/sign-in/email"
+        assert normalize_request_path("/api/auth/foo/../sign-in/email") == "/api/auth/sign-in/email"
+
+    def test_lowercases_path(self):
+        """Uppercase characters are lowercased."""
+        from app.utils import normalize_request_path
+
+        assert normalize_request_path("/API/Auth/SIGN-IN/EMAIL") == "/api/auth/sign-in/email"
+
+    def test_decodes_single_and_double_percent_encoded_slashes(self):
+        """Single (%2F) and double (%252F) percent-encoded slashes are decoded."""
+        from app.utils import normalize_request_path
+
+        assert normalize_request_path("/api/auth/sign-in%2Femail") == "/api/auth/sign-in/email"
+        assert normalize_request_path("/api/auth/sign-in%252Femail") == "/api/auth/sign-in/email"
+        assert normalize_request_path("/%252Fapi/auth/sign-in/email") == "/api/auth/sign-in/email"
+
+    def test_decodes_triple_percent_encoded_slash(self):
+        """Triple percent-encoded slashes decode across all 3 passes."""
+        from app.utils import normalize_request_path
+
+        assert normalize_request_path("/api/auth/sign-in%25252Femail") == "/api/auth/sign-in/email"
+
+    def test_normalizes_backslashes(self):
+        """Backslashes are treated as forward slash separators."""
+        from app.utils import normalize_request_path
+
+        assert normalize_request_path("\\api\\auth\\sign-in\\email") == "/api/auth/sign-in/email"
+        assert normalize_request_path("/api/auth\\sign-in\\email") == "/api/auth/sign-in/email"
+

@@ -38,7 +38,8 @@ from app.models.lot import Lot
 from app.models.lot_person import lot_persons
 from app.models.person import Person
 from app.routers.auth import _generate_otp_code, _OTP_ALPHABET, _sanitized_otp_provider_error
-from tests.conftest import get_or_create_person
+from app.services.auth_service import upsert_rate_limit
+from tests.conftest import add_person_to_lot, get_or_create_person
 
 
 def test_sanitized_otp_provider_error_decodes_bytes():
@@ -740,7 +741,7 @@ class TestRequestOtp:
     async def test_request_otp_rate_limit_upsert_increments_existing_record(
         self, client: AsyncClient, db_session: AsyncSession, building_and_meeting: dict
     ):
-        """When a rate-limit record already exists and window is expired, attempt_count is incremented."""
+        """When a rate-limit record exists and window is expired, window resets to attempt_count=1."""
         voter_email = building_and_meeting["voter_email"]
         agm = building_and_meeting["agm"]
         building = building_and_meeting["building"]
@@ -757,17 +758,28 @@ class TestRequestOtp:
         db_session.add(rl)
         await db_session.flush()
 
+        before_call = datetime.now(UTC)
         with patch("app.routers.auth.send_otp_email", new_callable=AsyncMock), \
              patch("app.routers.auth.settings") as mock_settings:
             mock_settings.testing_mode = False
-            await client.post(
+            res1 = await client.post(
                 "/api/auth/request-otp",
                 json={"email": voter_email, "general_meeting_id": str(agm.id)},
             )
+            assert res1.status_code == 200
 
-        # Fetch the updated record — attempt_count should be incremented
-        await db_session.refresh(rl)
-        assert rl.attempt_count == 4
+            # Fetch the updated record — window resets to attempt_count=1 and fresh first_attempt_at
+            await db_session.refresh(rl)
+            assert rl.attempt_count == 1
+            assert rl.first_attempt_at >= before_call
+
+            # An immediate subsequent no-channel call within the new window returns 429
+            res2 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": voter_email, "general_meeting_id": str(agm.id)},
+            )
+            assert res2.status_code == 429
+            assert "Please wait" in res2.json()["detail"]
 
     async def test_request_otp_unknown_email_updates_rate_limit_in_production_mode(
         self, client: AsyncClient, db_session: AsyncSession, building_and_meeting: dict
@@ -870,7 +882,7 @@ class TestRequestOtp:
     ):
         """CRIT-2: Rate-limit row is committed to DB even for unknown emails (enumeration protection).
 
-        Verifies the commit in the else-branch (unknown email path) also persists.
+        Verifies Step 2 atomically persists the rate-limit row even when the email is unknown.
         """
         agm = building_and_meeting["agm"]
         building = building_and_meeting["building"]
@@ -896,16 +908,16 @@ class TestRequestOtp:
         )
         assert rl_record.attempt_count == 1
 
-    # --- Bug 2 fix: explicit-channel second call bypasses rate limit ---
+    # --- Bug 2 fix: explicit-channel follow-up allowed once, then capped at 2 ---
 
     async def test_explicit_channel_call_bypasses_rate_limit_within_window(
         self, client: AsyncClient, db_session: AsyncSession, building_and_meeting: dict
     ):
-        """Bug 2 fix: when body.channel is explicitly specified, the rate limit check
-        is skipped even if a recent no-channel call already set the rate limit record.
+        """Bug 2 fix: a single explicit-channel follow-up succeeds within the window.
 
-        This allows the channel-selector modal second call (with channel="sms") to
-        succeed immediately after the first (no-channel) call that auto-sent to email.
+        When a recent no-channel call set attempt_count=1, the channel-selector modal
+        confirm call (explicit channel) is permitted once (updating attempt_count to 2),
+        allowing the voter to switch to SMS after the initial email auto-send.
         """
         voter_email = building_and_meeting["voter_email"]
         agm = building_and_meeting["agm"]
@@ -923,8 +935,9 @@ class TestRequestOtp:
         db_session.add(rl)
         await db_session.flush()
 
-        # The second call with explicit channel="email" must succeed, not return 429
-        with patch("app.routers.auth.send_otp_email", new_callable=AsyncMock),              patch("app.routers.auth.settings") as mock_settings:
+        # The second call with explicit channel="email" must succeed and increment attempt_count to 2
+        with patch("app.routers.auth.send_otp_email", new_callable=AsyncMock), \
+             patch("app.routers.auth.settings") as mock_settings:
             mock_settings.testing_mode = False
             response = await client.post(
                 "/api/auth/request-otp",
@@ -939,6 +952,8 @@ class TestRequestOtp:
             f"Expected 200 for explicit-channel call within rate-limit window, got {response.status_code}"
         )
         assert response.json()["sent"] is True
+        await db_session.refresh(rl)
+        assert rl.attempt_count == 2
 
     async def test_no_channel_call_still_rate_limited_within_window(
         self, client: AsyncClient, db_session: AsyncSession, building_and_meeting: dict
@@ -946,7 +961,7 @@ class TestRequestOtp:
         """Rate limit still applies to no-channel (initial) calls within the window.
 
         The Bug 2 fix must not bypass rate limiting for the initial no-channel call —
-        only the explicit-channel channel-confirm call is exempt.
+        only a single explicit-channel channel-confirm call is allowed.
         """
         voter_email = building_and_meeting["voter_email"]
         agm = building_and_meeting["agm"]
@@ -965,7 +980,8 @@ class TestRequestOtp:
         await db_session.flush()
 
         # No-channel call must still return 429 (original rate-limit behaviour preserved)
-        with patch("app.routers.auth.send_otp_email", new_callable=AsyncMock),              patch("app.routers.auth.settings") as mock_settings:
+        with patch("app.routers.auth.send_otp_email", new_callable=AsyncMock), \
+             patch("app.routers.auth.settings") as mock_settings:
             mock_settings.testing_mode = False
             response = await client.post(
                 "/api/auth/request-otp",
@@ -974,6 +990,482 @@ class TestRequestOtp:
 
         assert response.status_code == 429
         assert "Please wait" in response.json()["detail"]
+
+    async def test_second_explicit_channel_call_within_window_returns_429(
+        self, client: AsyncClient, db_session: AsyncSession, building_and_meeting: dict
+    ):
+        """A second explicit-channel call within the 60s window (attempt_count == 2) returns 429."""
+        voter_email = building_and_meeting["voter_email"]
+        agm = building_and_meeting["agm"]
+        building = building_and_meeting["building"]
+
+        now = datetime.now(UTC)
+        rl = OTPRateLimit(
+            email=voter_email,
+            building_id=building.id,
+            attempt_count=2,
+            first_attempt_at=now,
+            last_attempt_at=now,
+        )
+        db_session.add(rl)
+        await db_session.flush()
+
+        with patch("app.routers.auth.send_otp_email", new_callable=AsyncMock) as mock_send, \
+             patch("app.routers.auth.settings") as mock_settings:
+            mock_settings.testing_mode = False
+            response = await client.post(
+                "/api/auth/request-otp",
+                json={
+                    "email": voter_email,
+                    "general_meeting_id": str(agm.id),
+                    "channel": "email",
+                },
+            )
+
+        assert response.status_code == 429
+        assert "Please wait" in response.json()["detail"]
+        mock_send.assert_not_called()
+        await db_session.refresh(rl)
+        assert rl.attempt_count == 2
+
+    async def test_channel_selector_flow_allows_one_sms_confirm_then_rate_limits(
+        self, client: AsyncClient, db_session: AsyncSession, building_and_meeting: dict
+    ):
+        """Full AuthPage flow: initial channel=None (200) -> 1st channel=sms (200) -> repeat (429)."""
+        agm = building_and_meeting["agm"]
+        building = building_and_meeting["building"]
+        lot = building_and_meeting["lot_owner"]
+        voter_email = "sms_modal_voter@test.com"
+        await add_person_to_lot(db_session, lot, voter_email, phone_number="+61411111111")
+
+        tenant_cfg = MagicMock(app_name="AGM Voting", otp_email_enabled=True, otp_sms_enabled=True)
+        sms_cfg = MagicMock(email_delivery_enabled=True, sms_enabled=True, sms_provider="webhook")
+        sms_kwargs = {
+            "provider": "webhook",
+            "webhook_url": "https://hook.example.com",
+            "webhook_secret": None,
+            "smtp2go_api_key": "",
+            "smtp2go_sender": "",
+            "twilio_account_sid": "",
+            "twilio_auth_token": "",
+            "twilio_from_number": "",
+            "clicksend_username": "",
+            "clicksend_api_key": "",
+            "clicksend_from_number": "",
+        }
+
+        with patch("app.routers.auth.send_otp_email", new_callable=AsyncMock) as mock_email, \
+             patch("app.routers.auth.sms_send", new_callable=AsyncMock) as mock_sms, \
+             patch("app.routers.auth.config_service.get_config", new=AsyncMock(return_value=tenant_cfg)), \
+             patch("app.routers.auth.smtp_config_service.get_smtp_config", new=AsyncMock(return_value=sms_cfg)), \
+             patch("app.routers.auth.smtp_config_service.get_sms_send_kwargs", return_value=sms_kwargs), \
+             patch("app.routers.auth.settings") as mock_settings:
+            mock_settings.testing_mode = False
+
+            # Step 1: initial auto-send (channel=None) -> 200
+            r1 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": voter_email, "general_meeting_id": str(agm.id)},
+            )
+            assert r1.status_code == 200
+            mock_email.assert_awaited_once()
+            mock_sms.assert_not_awaited()
+
+            # Step 2: channel-selector modal confirms SMS -> 200
+            r2 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": voter_email, "general_meeting_id": str(agm.id), "channel": "sms"},
+            )
+            assert r2.status_code == 200
+            mock_sms.assert_awaited_once()
+
+            # Step 3: repeat explicit SMS call in same window -> 429
+            r3 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": voter_email, "general_meeting_id": str(agm.id), "channel": "sms"},
+            )
+            assert r3.status_code == 429
+            assert "Please wait" in r3.json()["detail"]
+            mock_sms.assert_awaited_once()
+
+            # Step 4: repeat no-channel call in same window -> 429
+            r4 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": voter_email, "general_meeting_id": str(agm.id)},
+            )
+            assert r4.status_code == 429
+
+        rl_record = (
+            await db_session.execute(
+                select(OTPRateLimit).where(
+                    OTPRateLimit.email == voter_email,
+                    OTPRateLimit.building_id == building.id,
+                )
+            )
+        ).scalar_one()
+        assert rl_record.attempt_count == 2
+
+    async def test_repeated_explicit_sms_calls_from_scratch_capped_at_two(
+        self, client: AsyncClient, db_session: AsyncSession, building_and_meeting: dict
+    ):
+        """Repeated explicit channel='sms' calls from scratch: 1st -> 200, 2nd -> 200, 3rd -> 429."""
+        agm = building_and_meeting["agm"]
+        building = building_and_meeting["building"]
+        lot = building_and_meeting["lot_owner"]
+        voter_email = "sms_spam_voter@test.com"
+        await add_person_to_lot(db_session, lot, voter_email, phone_number="+61422222222")
+
+        tenant_cfg = MagicMock(app_name="AGM Voting", otp_email_enabled=True, otp_sms_enabled=True)
+        sms_cfg = MagicMock(email_delivery_enabled=True, sms_enabled=True, sms_provider="webhook")
+        sms_kwargs = {
+            "provider": "webhook",
+            "webhook_url": "https://hook.example.com",
+            "webhook_secret": None,
+            "smtp2go_api_key": "",
+            "smtp2go_sender": "",
+            "twilio_account_sid": "",
+            "twilio_auth_token": "",
+            "twilio_from_number": "",
+            "clicksend_username": "",
+            "clicksend_api_key": "",
+            "clicksend_from_number": "",
+        }
+
+        with patch("app.routers.auth.sms_send", new_callable=AsyncMock) as mock_sms, \
+             patch("app.routers.auth.config_service.get_config", new=AsyncMock(return_value=tenant_cfg)), \
+             patch("app.routers.auth.smtp_config_service.get_smtp_config", new=AsyncMock(return_value=sms_cfg)), \
+             patch("app.routers.auth.smtp_config_service.get_sms_send_kwargs", return_value=sms_kwargs), \
+             patch("app.routers.auth.settings") as mock_settings:
+            mock_settings.testing_mode = False
+
+            r1 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": voter_email, "general_meeting_id": str(agm.id), "channel": "sms"},
+            )
+            r2 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": voter_email, "general_meeting_id": str(agm.id), "channel": "sms"},
+            )
+            r3 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": voter_email, "general_meeting_id": str(agm.id), "channel": "sms"},
+            )
+
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        assert r3.status_code == 429
+        assert "Please wait" in r3.json()["detail"]
+        assert mock_sms.await_count == 2
+
+        rl_record = (
+            await db_session.execute(
+                select(OTPRateLimit).where(
+                    OTPRateLimit.email == voter_email,
+                    OTPRateLimit.building_id == building.id,
+                )
+            )
+        ).scalar_one()
+        assert rl_record.attempt_count == 2
+
+    async def test_repeated_explicit_email_calls_from_scratch_capped_at_two(
+        self, client: AsyncClient, db_session: AsyncSession, building_and_meeting: dict
+    ):
+        """Repeated explicit channel='email' calls from scratch: 1st -> 200, 2nd -> 200, 3rd -> 429."""
+        voter_email = building_and_meeting["voter_email"]
+        agm = building_and_meeting["agm"]
+        building = building_and_meeting["building"]
+
+        with patch("app.routers.auth.send_otp_email", new_callable=AsyncMock) as mock_send, \
+             patch("app.routers.auth.settings") as mock_settings:
+            mock_settings.testing_mode = False
+
+            r1 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": voter_email, "general_meeting_id": str(agm.id), "channel": "email"},
+            )
+            r2 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": voter_email, "general_meeting_id": str(agm.id), "channel": "email"},
+            )
+            r3 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": voter_email, "general_meeting_id": str(agm.id), "channel": "email"},
+            )
+
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        assert r3.status_code == 429
+        assert mock_send.await_count == 2
+
+        rl_record = (
+            await db_session.execute(
+                select(OTPRateLimit).where(
+                    OTPRateLimit.email == voter_email,
+                    OTPRateLimit.building_id == building.id,
+                )
+            )
+        ).scalar_one()
+        assert rl_record.attempt_count == 2
+
+    async def test_unknown_email_repeated_calls_within_window_rate_limited(
+        self, client: AsyncClient, building_and_meeting: dict
+    ):
+        """Unknown email obeys the exact same 429 limit as known emails (enumeration protection)."""
+        agm = building_and_meeting["agm"]
+        unknown_email = "unknown-repeat@test.com"
+
+        with patch("app.routers.auth.send_otp_email", new_callable=AsyncMock) as mock_send, \
+             patch("app.routers.auth.settings") as mock_settings:
+            mock_settings.testing_mode = False
+
+            r1 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": unknown_email, "general_meeting_id": str(agm.id)},
+            )
+            r2 = await client.post(
+                "/api/auth/request-otp",
+                json={"email": unknown_email, "general_meeting_id": str(agm.id)},
+            )
+
+        assert r1.status_code == 200
+        assert r2.status_code == 429
+        mock_send.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Direct unit/integration tests for upsert_rate_limit
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+class TestUpsertRateLimit:
+    # --- Happy path ---
+
+    async def test_fresh_insert_returns_one_and_creates_row(
+        self, db_session: AsyncSession, building: Building
+    ):
+        """First call for (email, building_id) inserts row with attempt_count=1 and returns 1."""
+        t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+        count = await upsert_rate_limit(
+            db_session,
+            email="fresh@test.com",
+            building_id=building.id,
+            now=t0,
+            window_seconds=60,
+            max_attempts=1,
+        )
+
+        assert count == 1
+        row = (
+            await db_session.execute(
+                select(OTPRateLimit).where(
+                    OTPRateLimit.email == "fresh@test.com",
+                    OTPRateLimit.building_id == building.id,
+                )
+            )
+        ).scalar_one()
+        assert row.attempt_count == 1
+        assert row.first_attempt_at == t0
+        assert row.last_attempt_at == t0
+
+    async def test_within_window_increment_returns_new_count_and_preserves_first_attempt(
+        self, db_session: AsyncSession, building: Building
+    ):
+        """Within active window when attempt_count < max_attempts, increments attempt_count without changing first_attempt_at."""
+        t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+        t1 = t0 + timedelta(seconds=15)
+
+        first = await upsert_rate_limit(
+            db_session,
+            email="inc@test.com",
+            building_id=building.id,
+            now=t0,
+            window_seconds=60,
+            max_attempts=1,
+        )
+        assert first == 1
+
+        row = (
+            await db_session.execute(
+                select(OTPRateLimit).where(
+                    OTPRateLimit.email == "inc@test.com",
+                    OTPRateLimit.building_id == building.id,
+                )
+            )
+        ).scalar_one()
+
+        second = await upsert_rate_limit(
+            db_session,
+            email="inc@test.com",
+            building_id=building.id,
+            now=t1,
+            window_seconds=60,
+            max_attempts=2,
+        )
+        assert second == 2
+
+        await db_session.refresh(row)
+        assert row.attempt_count == 2
+        assert row.first_attempt_at == t0
+        assert row.last_attempt_at == t1
+
+    # --- State / precondition errors ---
+
+    async def test_limit_reached_returns_none_without_mutating_row(
+        self, db_session: AsyncSession, building: Building
+    ):
+        """When window is active and attempt_count >= max_attempts, returns None and leaves row untouched."""
+        t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+        t_blocked = t0 + timedelta(seconds=20)
+
+        assert await upsert_rate_limit(
+            db_session,
+            email="limit@test.com",
+            building_id=building.id,
+            now=t0,
+            window_seconds=60,
+            max_attempts=1,
+        ) == 1
+
+        row = (
+            await db_session.execute(
+                select(OTPRateLimit).where(
+                    OTPRateLimit.email == "limit@test.com",
+                    OTPRateLimit.building_id == building.id,
+                )
+            )
+        ).scalar_one()
+
+        blocked = await upsert_rate_limit(
+            db_session,
+            email="limit@test.com",
+            building_id=building.id,
+            now=t_blocked,
+            window_seconds=60,
+            max_attempts=1,
+        )
+        assert blocked is None
+
+        await db_session.refresh(row)
+        assert row.attempt_count == 1
+        assert row.first_attempt_at == t0
+        assert row.last_attempt_at == t0
+
+        # Also check max_attempts=2: 2nd attempt succeeds, 3rd returns None without mutation
+        t_second = t0 + timedelta(seconds=25)
+        t_third = t0 + timedelta(seconds=30)
+        assert await upsert_rate_limit(
+            db_session,
+            email="limit@test.com",
+            building_id=building.id,
+            now=t_second,
+            window_seconds=60,
+            max_attempts=2,
+        ) == 2
+        assert await upsert_rate_limit(
+            db_session,
+            email="limit@test.com",
+            building_id=building.id,
+            now=t_third,
+            window_seconds=60,
+            max_attempts=2,
+        ) is None
+
+        await db_session.refresh(row)
+        assert row.attempt_count == 2
+        assert row.first_attempt_at == t0
+        assert row.last_attempt_at == t_second
+
+    # --- Boundary values ---
+
+    async def test_expired_window_resets_attempt_count_and_first_attempt_at(
+        self, db_session: AsyncSession, building: Building
+    ):
+        """At or past window expiry (first_attempt_at <= now - window_seconds), resets attempt_count=1 and first_attempt_at=now."""
+        t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+        t_exact_expiry = t0 + timedelta(seconds=60)
+        t_within_new = t_exact_expiry + timedelta(seconds=59)
+
+        assert await upsert_rate_limit(
+            db_session,
+            email="expire@test.com",
+            building_id=building.id,
+            now=t0,
+            window_seconds=60,
+            max_attempts=2,
+        ) == 1
+        assert await upsert_rate_limit(
+            db_session,
+            email="expire@test.com",
+            building_id=building.id,
+            now=t0 + timedelta(seconds=10),
+            window_seconds=60,
+            max_attempts=2,
+        ) == 2
+
+        row = (
+            await db_session.execute(
+                select(OTPRateLimit).where(
+                    OTPRateLimit.email == "expire@test.com",
+                    OTPRateLimit.building_id == building.id,
+                )
+            )
+        ).scalar_one()
+
+        reset_count = await upsert_rate_limit(
+            db_session,
+            email="expire@test.com",
+            building_id=building.id,
+            now=t_exact_expiry,
+            window_seconds=60,
+            max_attempts=1,
+        )
+        assert reset_count == 1
+
+        await db_session.refresh(row)
+        assert row.attempt_count == 1
+        assert row.first_attempt_at == t_exact_expiry
+        assert row.last_attempt_at == t_exact_expiry
+
+        # 59s into the newly reset window: blocked for max_attempts=1
+        assert await upsert_rate_limit(
+            db_session,
+            email="expire@test.com",
+            building_id=building.id,
+            now=t_within_new,
+            window_seconds=60,
+            max_attempts=1,
+        ) is None
+
+    # --- Edge cases ---
+
+    async def test_repeated_calls_on_same_key_never_raise_integrity_error(
+        self, db_session: AsyncSession, building: Building
+    ):
+        """Repeated calls on the same (email, building_id) upsert cleanly with a single DB row."""
+        t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+        email = "repeat-upsert@test.com"
+
+        results = [
+            await upsert_rate_limit(db_session, email, building.id, t0, 60, 1),
+            await upsert_rate_limit(db_session, email, building.id, t0 + timedelta(seconds=5), 60, 1),
+            await upsert_rate_limit(db_session, email, building.id, t0 + timedelta(seconds=10), 60, 2),
+            await upsert_rate_limit(db_session, email, building.id, t0 + timedelta(seconds=15), 60, 2),
+            await upsert_rate_limit(db_session, email, building.id, t0 + timedelta(seconds=70), 60, 1),
+        ]
+        assert results == [1, None, 2, None, 1]
+
+        rows = (
+            await db_session.execute(
+                select(OTPRateLimit).where(
+                    OTPRateLimit.email == email,
+                    OTPRateLimit.building_id == building.id,
+                )
+            )
+        ).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].attempt_count == 1
+        assert rows[0].first_attempt_at == t0 + timedelta(seconds=70)
 
 
 # ---------------------------------------------------------------------------

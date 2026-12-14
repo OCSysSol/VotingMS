@@ -2254,6 +2254,8 @@ describe("AGMReportView", () => {
         is_visible: true,
         is_multi_choice: true,
         option_limit: 1,
+        options: [{ id: "opt-1", text: "Alice", display_order: 1 }],
+        voting_closed_at: null,
         tally: {
           yes: { voter_count: 0, entitlement_sum: 0 },
           no: { voter_count: 0, entitlement_sum: 0 },

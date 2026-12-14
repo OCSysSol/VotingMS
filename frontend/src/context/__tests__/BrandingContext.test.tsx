@@ -207,6 +207,8 @@ describe("BrandingContext", () => {
     expect(DEFAULT_CONFIG.favicon_url).toBe(FALLBACK_FAVICON_URL);
     expect(DEFAULT_CONFIG.primary_colour).toBe("#005f73");
     expect(DEFAULT_CONFIG.support_email).toBe("");
+    expect(DEFAULT_CONFIG.otp_email_enabled).toBe(true);
+    expect(DEFAULT_CONFIG.otp_sms_enabled).toBe(false);
   });
 
   // --- Favicon dynamic update ---

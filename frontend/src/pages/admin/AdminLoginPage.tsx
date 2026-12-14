@@ -175,7 +175,11 @@ export default function AdminLoginPage() {
     setResetSuccess(false);
     setResetLoading(true);
     try {
-      const result = await authClient.forgetPassword({
+      const result = await (
+        authClient as unknown as {
+          forgetPassword: (opts: { email: string }) => Promise<{ error?: { message?: string } | null }>;
+        }
+      ).forgetPassword({
         email: resetEmail,
       });
       if (result.error) {

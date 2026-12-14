@@ -8,7 +8,8 @@ from datetime import UTC, datetime, timedelta
 import structlog
 from fastapi import Cookie, Header, HTTPException
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -120,32 +121,51 @@ async def upsert_rate_limit(
     email: str,
     building_id: uuid.UUID,
     now: datetime,
-) -> None:
-    """Insert or update the OTPRateLimit row for (email, building_id).
+    window_seconds: int = 60,
+    max_attempts: int = 1,
+) -> int | None:
+    """Atomically record an OTP request attempt within the fixed rate-limit window.
 
-    Resets the window on each call — caller is responsible for checking the
-    limit BEFORE calling this function.
+    Inserts a new OTPRateLimit row (attempt_count=1) or updates the existing row:
+    - If the previous fixed window has expired (first_attempt_at <= now - window_seconds),
+      resets attempt_count=1 and first_attempt_at=now.
+    - Otherwise, if attempt_count < max_attempts, increments attempt_count.
+    - If the window is still active and attempt_count >= max_attempts, performs no update
+      and returns None so the caller can return HTTP 429.
     """
-    from sqlalchemy import select as _select
-    rl_result = await db.execute(
-        _select(OTPRateLimit).where(
-            OTPRateLimit.email == email,
-            OTPRateLimit.building_id == building_id,
-        )
-    )
-    rl_record = rl_result.scalar_one_or_none()
-    if rl_record is None:
-        db.add(OTPRateLimit(
+    window_cutoff = now - timedelta(seconds=window_seconds)
+    stmt = (
+        pg_insert(OTPRateLimit)
+        .values(
+            id=uuid.uuid4(),
             email=email,
             building_id=building_id,
             attempt_count=1,
             first_attempt_at=now,
             last_attempt_at=now,
-        ))
-    else:
-        rl_record.attempt_count += 1
-        rl_record.last_attempt_at = now
-    await db.flush()
+        )
+        .on_conflict_do_update(
+            index_elements=["email", "building_id"],
+            set_={
+                "attempt_count": case(
+                    (OTPRateLimit.first_attempt_at <= window_cutoff, 1),
+                    else_=OTPRateLimit.attempt_count + 1,
+                ),
+                "first_attempt_at": case(
+                    (OTPRateLimit.first_attempt_at <= window_cutoff, now),
+                    else_=OTPRateLimit.first_attempt_at,
+                ),
+                "last_attempt_at": now,
+            },
+            where=(
+                (OTPRateLimit.first_attempt_at <= window_cutoff)
+                | (OTPRateLimit.attempt_count < max_attempts)
+            ),
+        )
+        .returning(OTPRateLimit.attempt_count)
+    )
+    result = await db.execute(stmt)
+    return result.scalar_one_or_none()
 
 
 
