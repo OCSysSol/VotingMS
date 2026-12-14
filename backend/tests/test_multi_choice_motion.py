@@ -3228,7 +3228,7 @@ class TestSlice10ForAgainstAbstainedTally:
             select(LotOwner).where(LotOwner.building_id == mc_building.id).order_by(LotOwner.lot_number)
         )
         lots = list(lots_result.scalars().all())
-        lot1, lot2, lot3 = lots[0], lots[1], lots[2]  # UOE: 100, 200, 300
+        lot1_id, lot2_id, lot3_id = lots[0].id, lots[1].id, lots[2].id  # UOE: 100, 200, 300
 
         token1 = await _create_voter_session(db_session, meeting_id, "lot1@test.com", mc_building.id)
         token2 = await _create_voter_session(db_session, meeting_id, "lot2@test.com", mc_building.id)
@@ -3239,7 +3239,7 @@ class TestSlice10ForAgainstAbstainedTally:
         r1 = await client.post(
             f"/api/general-meeting/{meeting_id}/submit",
             json={
-                "lot_owner_ids": [str(lot1.id)],
+                "lot_owner_ids": [str(lot1_id)],
                 "votes": [{"motion_id": str(gen_motion_id), "choice": "yes"}],
                 "multi_choice_votes": [
                     {"motion_id": str(mc_motion_id), "option_choices": [{"option_id": str(alice_opt_id), "choice": "for"}]}
@@ -3254,7 +3254,7 @@ class TestSlice10ForAgainstAbstainedTally:
         r2 = await client.post(
             f"/api/general-meeting/{meeting_id}/submit",
             json={
-                "lot_owner_ids": [str(lot2.id)],
+                "lot_owner_ids": [str(lot2_id)],
                 "votes": [{"motion_id": str(gen_motion_id), "choice": "yes"}],
                 "multi_choice_votes": [
                     {
@@ -3325,7 +3325,7 @@ class TestSlice10ForAgainstAbstainedTally:
         r3 = await client.post(
             f"/api/general-meeting/{meeting_id}/submit",
             json={
-                "lot_owner_ids": [str(lot3.id)],
+                "lot_owner_ids": [str(lot3_id)],
                 "votes": [{"motion_id": str(gen_motion_id), "choice": "yes"}],
                 "multi_choice_votes": [
                     {
