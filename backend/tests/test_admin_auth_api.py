@@ -821,3 +821,113 @@ class TestAdminLoginRateLimitMiddleware:
         import json as _json
         body = _json.loads(response.body.decode())
         assert body["retry_after_seconds"] >= 1
+
+    @pytest.mark.parametrize(
+        "variant_path",
+        [
+            "/api/auth/sign-in/email/",
+            "/api/auth//sign-in/email",
+            "/api/auth/./sign-in/email",
+            "/api/auth/x/../sign-in/email",
+            "/api/auth/SIGN-IN/EMAIL",
+            "/api/auth/sign-in%2Femail",
+        ],
+        ids=[
+            "trailing-slash",
+            "double-slash",
+            "dot-segment",
+            "dotdot-segment",
+            "uppercase",
+            "percent-encoded-slash",
+        ],
+    )
+    async def test_failed_sign_in_records_attempt_for_unnormalised_paths(
+        self, variant_path: str
+    ):
+        """Rate limiter still records failed attempts when sign-in path has bypass tricks."""
+        from starlette.responses import JSONResponse as StarletteJSONResponse
+        from app.main import AdminLoginRateLimitMiddleware
+
+        pre_db = _make_mock_db_session(attempt_record=None)
+        post_db = _make_mock_db_session(attempt_record=None)
+        factory = _make_session_factory(pre_db, post_db)
+
+        added_records: list = []
+        post_db.add = MagicMock(side_effect=lambda r: added_records.append(r))
+
+        mw = AdminLoginRateLimitMiddleware(app=MagicMock())
+
+        request = MagicMock()
+        request.method = "POST"
+        request.url.path = variant_path
+        request.headers = {}
+        request.client = MagicMock()
+        request.client.host = "127.0.0.1"
+
+        async def fake_call_next(_req):
+            return StarletteJSONResponse({"detail": "bad credentials"}, status_code=401)
+
+        with patch("app.database.AsyncSessionLocal", factory):
+            response = await mw.dispatch(request, fake_call_next)
+
+        assert response.status_code == 401
+        assert len(added_records) == 1
+        assert added_records[0].ip_address == "127.0.0.1"
+        assert added_records[0].failed_count == 1
+        post_db.commit.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "variant_path",
+        [
+            "/api/auth/sign-in/email/",
+            "/api/auth//sign-in/email",
+            "/api/auth/./sign-in/email",
+            "/api/auth/x/../sign-in/email",
+            "/api/auth/SIGN-IN/EMAIL",
+            "/api/auth/sign-in%2Femail",
+        ],
+        ids=[
+            "trailing-slash",
+            "double-slash",
+            "dot-segment",
+            "dotdot-segment",
+            "uppercase",
+            "percent-encoded-slash",
+        ],
+    )
+    async def test_rate_limited_returns_429_for_unnormalised_paths(
+        self, variant_path: str
+    ):
+        """Rate limiter still blocks with 429 when sign-in path uses non-canonical forms."""
+        from app.main import AdminLoginRateLimitMiddleware
+
+        now = datetime.now(UTC)
+        blocked = MagicMock(spec=AdminLoginAttempt)
+        blocked.id = "blocked-uuid"
+        blocked.failed_count = 5
+        blocked.first_attempt_at = now - timedelta(minutes=5)
+
+        pre_db = _make_mock_db_session(attempt_record=blocked)
+        factory = _make_session_factory(pre_db)
+
+        mw = AdminLoginRateLimitMiddleware(app=MagicMock())
+
+        request = MagicMock()
+        request.method = "POST"
+        request.url.path = variant_path
+        request.headers = {}
+        request.client = MagicMock()
+        request.client.host = "127.0.0.1"
+
+        call_next_called = []
+
+        async def fake_call_next(_req):
+            call_next_called.append(True)
+            return MagicMock(status_code=200)
+
+        with patch("app.database.AsyncSessionLocal", factory):
+            response = await mw.dispatch(request, fake_call_next)
+
+        assert response.status_code == 429
+        assert not call_next_called
+
