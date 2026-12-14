@@ -3695,6 +3695,7 @@ async def reopen_general_meeting(
             abstained_voter_count=0,
             abstained_entitlement_sum=0,
         )
+        .execution_options(synchronize_session=False)
     )
 
     await db.commit()
