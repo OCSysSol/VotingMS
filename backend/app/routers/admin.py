@@ -65,6 +65,7 @@ from app.schemas.admin import (
     MotionUpdateRequest,
     MotionVisibilityOut,
     MotionVisibilityRequest,
+    ParsedExcelRowsOut,
     ProxyImportResult,
     ResendReportOut,
     SetProxyRequest,
@@ -1045,6 +1046,32 @@ async def count_general_meetings(
         db, name=name, building_id=building_id, status=status, is_archived=is_archived
     )
     return {"count": count}
+
+
+@router.post(
+    "/general-meetings/parse-motions-xlsx",
+    response_model=ParsedExcelRowsOut,
+    status_code=status.HTTP_200_OK,
+)
+async def parse_motions_xlsx(
+    file: UploadFile = File(...),
+    current_user: BetterAuthUser = Depends(require_admin),
+) -> ParsedExcelRowsOut:
+    """Parse an uploaded .xlsx file into raw cell rows for client-side motion validation."""
+    admin_import_limiter.check(current_user.user_id)
+    if _detect_file_format(file) != "excel":
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="File must be an Excel file",
+        )
+    content = await file.read()
+    if len(content) > _MAX_IMPORT_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="File exceeds maximum size of 5 MB",
+        )
+    rows = admin_service.parse_excel_rows(content)
+    return ParsedExcelRowsOut(rows=rows)
 
 
 @router.get("/general-meetings/{general_meeting_id}", response_model=GeneralMeetingDetail)

@@ -22,6 +22,7 @@ import {
   updateGeneralMeeting,
   archiveGeneralMeeting,
   unarchiveGeneralMeeting,
+  parseMotionsXlsx,
 } from "../admin";
 
 const BASE = "http://localhost";
@@ -1144,5 +1145,47 @@ describe("downloadMeetingResultsPdf", () => {
     expect(requestedUrl).toBe(`${BASE}/api/admin/general-meetings/meeting-1/results.pdf`);
     expect(result.type).toBe("application/pdf");
     expect(result.size).toBeGreaterThan(0);
+  });
+});
+
+describe("parseMotionsXlsx", () => {
+  // --- Happy path ---
+
+  it("posts FormData and returns parsed rows", async () => {
+    let capturedContentType: string | null = null;
+    server.use(
+      http.post(`${BASE}/api/admin/general-meetings/parse-motions-xlsx`, ({ request }) => {
+        capturedContentType = request.headers.get("content-type");
+        return HttpResponse.json({
+          rows: [
+            ["Motion", "Description"],
+            [1, "First motion"],
+          ],
+        });
+      })
+    );
+    const file = new File(["data"], "motions.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const result = await parseMotionsXlsx(file);
+    expect(capturedContentType).not.toBe("application/json");
+    expect(result).toEqual({
+      rows: [
+        ["Motion", "Description"],
+        [1, "First motion"],
+      ],
+    });
+  });
+
+  // --- State / precondition errors ---
+
+  it("throws on non-ok response", async () => {
+    server.use(
+      http.post(`${BASE}/api/admin/general-meetings/parse-motions-xlsx`, () =>
+        HttpResponse.json({ detail: "Invalid Excel file" }, { status: 422 })
+      )
+    );
+    const file = new File(["bad"], "bad.xlsx");
+    await expect(parseMotionsXlsx(file)).rejects.toThrow("422");
   });
 });

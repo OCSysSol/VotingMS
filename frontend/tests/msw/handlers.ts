@@ -12,6 +12,7 @@ import type {
   GeneralMeetingStartOut,
   MotionOut,
   MotionReorderOut,
+  ParsedExcelRowsOut,
   ResendReportOut,
 } from "../../src/api/admin";
 import type { GeneralMeetingSummaryData } from "../../src/api/public";
@@ -1099,6 +1100,10 @@ export const adminHandlers = [
     }
     meeting.is_archived = false;
     return HttpResponse.json({ ...meeting, is_archived: false });
+  }),
+
+  http.post(`${BASE}/api/admin/general-meetings/parse-motions-xlsx`, () => {
+    return HttpResponse.json<ParsedExcelRowsOut>({ rows: [] });
   }),
 
   http.post(`${BASE}/api/admin/general-meetings`, async ({ request }) => {

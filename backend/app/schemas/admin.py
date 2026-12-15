@@ -834,3 +834,12 @@ class BallotVerifyOut(BaseModel):
     ballot_id: uuid.UUID
     computed_hash: str
     stored_hash: str | None
+
+
+# ---------------------------------------------------------------------------
+# Motion Excel parsing schemas
+# ---------------------------------------------------------------------------
+
+
+class ParsedExcelRowsOut(BaseModel):
+    rows: list[list[str | int | float | bool | None]]

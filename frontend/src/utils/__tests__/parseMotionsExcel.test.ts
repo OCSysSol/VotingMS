@@ -1,76 +1,41 @@
 import { vi, describe, it, expect, beforeEach } from "vitest";
 import { parseMotionsExcel } from "../parseMotionsExcel";
+import { parseMotionsXlsx } from "../../api/admin";
 
 // ---------------------------------------------------------------------------
-// ExcelJS mock
+// Backend API mock
 // ---------------------------------------------------------------------------
 
-// We need a handle on the mock worksheet so setupMockSheetData can configure it.
-const mockWorksheetState: { rowCount: number; rowData: unknown[][] } = {
-  rowCount: 0,
-  rowData: [],
-};
-
-const mockWorksheet = {
-  get rowCount() {
-    return mockWorksheetState.rowCount;
-  },
-  getRow(n: number) {
-    // ExcelJS getRow is 1-indexed; rowData is 0-indexed internally here.
-    const rowIdx = n - 1;
-    const data = mockWorksheetState.rowData[rowIdx] ?? [];
-    // ExcelJS row.values is 1-indexed: index 0 is always undefined.
-    // The implementation does values.slice(1) to normalise to 0-based.
-    const values: unknown[] = [undefined, ...data];
-    return { values };
-  },
-};
-
-const mockWorkbookInstance = {
-  xlsx: {
-    load: vi.fn().mockResolvedValue(undefined),
-  },
-  worksheets: [mockWorksheet],
-};
-
-vi.mock("exceljs", () => {
-  function MockWorkbook(this: unknown) {
-    return mockWorkbookInstance;
-  }
-  return { Workbook: MockWorkbook };
-});
+vi.mock("../../api/admin", () => ({
+  parseMotionsXlsx: vi.fn(),
+}));
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
 /**
- * Configure the mock ExcelJS worksheet to return the given rows.
- * @param rows 0-indexed row arrays (same shape as sheet_to_json({ header: 1 }) returned)
+ * Configure the mock parseMotionsXlsx API response to return the given rows.
+ * @param rows 0-indexed row arrays matching the backend ParsedExcelRowsOut shape
  */
 function setupMockSheetData(rows: unknown[][]) {
-  mockWorksheetState.rowCount = rows.length;
-  mockWorksheetState.rowData = rows;
+  vi.mocked(parseMotionsXlsx).mockResolvedValue({ rows });
 }
 
 /**
- * Create a mock .xlsx File whose arrayBuffer resolves to an empty ArrayBuffer.
- * ExcelJS parsing is fully mocked so the actual buffer contents don't matter.
+ * Create a mock .xlsx File. Backend parsing is mocked via parseMotionsXlsx.
  */
 function makeMockFile(
   name = "test.xlsx",
   type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ): File {
-  const file = new File(["dummy"], name, { type });
-  // jsdom does not implement arrayBuffer on File; provide a stub
-  file.arrayBuffer = vi.fn().mockResolvedValue(new ArrayBuffer(0));
-  return file;
+  return new File(["dummy"], name, { type });
 }
 
 /**
  * Create a real CSV File whose arrayBuffer contains the given CSV text
- * encoded as UTF-8. The CSV branch does not use ExcelJS at all, so no
- * mock configuration is needed — just pass real content.
+ * encoded as UTF-8. The CSV branch does not call parseMotionsXlsx at all,
+ * so no API mock configuration is needed — just pass real content.
  */
 function makeCsvFile(csvText: string): File {
   const bytes = new TextEncoder().encode(csvText);
@@ -82,10 +47,7 @@ function makeCsvFile(csvText: string): File {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // Reset worksheet state between tests
-  mockWorksheetState.rowCount = 0;
-  mockWorksheetState.rowData = [];
-  mockWorkbookInstance.xlsx.load.mockResolvedValue(undefined);
+  vi.mocked(parseMotionsXlsx).mockResolvedValue({ rows: [] });
 });
 
 // ---------------------------------------------------------------------------
@@ -195,21 +157,18 @@ describe("parseMotionsExcel", () => {
     });
   });
 
-  // --- ExcelJS-specific: workbook.xlsx.load is called with the buffer ---
+  // --- API delegation: parseMotionsXlsx is called with the file ---
 
-  it("calls workbook.xlsx.load with the file's ArrayBuffer", async () => {
+  it("calls parseMotionsXlsx with the uploaded Excel file", async () => {
     setupMockSheetData([
       ["Motion", "Description"],
       [1, "Test motion"],
     ]);
 
     const file = makeMockFile();
-    const fakeBuffer = new ArrayBuffer(8);
-    (file.arrayBuffer as ReturnType<typeof vi.fn>).mockResolvedValue(fakeBuffer);
-
     await parseMotionsExcel(file);
 
-    expect(mockWorkbookInstance.xlsx.load).toHaveBeenCalledWith(fakeBuffer);
+    expect(parseMotionsXlsx).toHaveBeenCalledWith(file);
   });
 
   // --- New 4-column format ---
@@ -726,7 +685,7 @@ describe("parseMotionsExcel", () => {
     });
   });
 
-  // --- CSV file support (real content, no ExcelJS mock) ---
+  // --- CSV file support (real content, no API mock) ---
 
   it("parses a CSV file with LF line endings (old 2-column format)", async () => {
     const result = await parseMotionsExcel(
@@ -738,8 +697,8 @@ describe("parseMotionsExcel", () => {
         { title: "Second CSV motion", description: "", motion_number: null, motion_type: "general" },
       ],
     });
-    // ExcelJS must NOT be called for CSV files
-    expect(mockWorkbookInstance.xlsx.load).not.toHaveBeenCalled();
+    // parseMotionsXlsx must NOT be called for CSV files
+    expect(parseMotionsXlsx).not.toHaveBeenCalled();
   });
 
   it("parses a CSV file with CRLF line endings (strips carriage returns)", async () => {
@@ -761,7 +720,7 @@ describe("parseMotionsExcel", () => {
     expect(result).toEqual({
       motions: [{ title: "Extension-only CSV", description: "", motion_number: null, motion_type: "general" }],
     });
-    expect(mockWorkbookInstance.xlsx.load).not.toHaveBeenCalled();
+    expect(parseMotionsXlsx).not.toHaveBeenCalled();
   });
 
   it("detects CSV by text/csv MIME type regardless of file extension", async () => {
@@ -774,7 +733,7 @@ describe("parseMotionsExcel", () => {
     expect(result).toEqual({
       motions: [{ title: "MIME-type CSV", description: "", motion_number: null, motion_type: "general" }],
     });
-    expect(mockWorkbookInstance.xlsx.load).not.toHaveBeenCalled();
+    expect(parseMotionsXlsx).not.toHaveBeenCalled();
   });
 
   it("parses a CSV file in new 4-column format", async () => {
@@ -810,10 +769,10 @@ describe("parseMotionsExcel", () => {
     });
   });
 
-  // --- ExcelJS load failure propagation ---
+  // --- API failure propagation ---
 
-  it("propagates errors thrown by workbook.xlsx.load", async () => {
-    mockWorkbookInstance.xlsx.load.mockRejectedValue(new Error("Corrupt file"));
+  it("propagates errors thrown by parseMotionsXlsx", async () => {
+    vi.mocked(parseMotionsXlsx).mockRejectedValue(new Error("Corrupt file"));
     const file = makeMockFile("bad.xlsx");
 
     await expect(parseMotionsExcel(file)).rejects.toThrow("Corrupt file");
