@@ -1,5 +1,6 @@
 import type { MotionFormEntry } from "../components/admin/MotionEditor";
 import type { MotionType } from "../types";
+import { parseMotionsXlsx } from "../api/admin";
 
 export type ParseSuccess = { motions: MotionFormEntry[] };
 export type ParseError = { errors: string[] };
@@ -32,7 +33,8 @@ function parseCsvBuffer(buffer: ArrayBuffer): unknown[][] {
  * Accepts CSV (.csv) and Excel (.xlsx / .xls) files.
  * - CSV files are detected by file extension (.csv) or MIME type (text/csv)
  *   and parsed with a simple built-in text parser.
- * - Excel files are parsed using exceljs (actively maintained, no known CVEs).
+ * - Excel files are parsed server-side via the backend openpyxl endpoint
+ *   (`parseMotionsXlsx`).
  *
  * Required columns (case-insensitive): Motion, Description
  * Optional columns:
@@ -45,36 +47,21 @@ function parseCsvBuffer(buffer: ArrayBuffer): unknown[][] {
  * Backwards compatibility: files with only Motion + Description columns
  * (old 2-column format) continue to work — Description is used as the title
  * and description is set to empty string.
- *
- * exceljs is dynamically imported so it is only downloaded when this function
- * is first called (i.e. when an admin actually uses the import UI).
- * Voter-flow bundles are never burdened with the exceljs payload.
  */
 export async function parseMotionsExcel(file: File): Promise<ParseResult> {
-  const buffer = await file.arrayBuffer();
-
   let rows: unknown[][];
 
   const isCsv =
     file.name.endsWith(".csv") || file.type === "text/csv";
 
   if (isCsv) {
-    // CSV branch: pure string parsing, no library needed.
+    // CSV branch: pure string parsing, no backend round-trip needed.
+    const buffer = await file.arrayBuffer();
     rows = parseCsvBuffer(buffer);
   } else {
-    // Excel branch: use exceljs (dynamic import — only downloaded by admins).
-    const ExcelJS = await import("exceljs");
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(buffer);
-    const worksheet = workbook.worksheets[0];
-
-    rows = [];
-    for (let r = 1; r <= worksheet.rowCount; r++) {
-      // getRow(n).values is 1-indexed: values[0] is always undefined.
-      // Slice off index 0 to produce a 0-based array matching the CSV shape.
-      const rawValues = worksheet.getRow(r).values as unknown[];
-      rows.push(rawValues.slice(1));
-    }
+    // Excel branch: delegate .xlsx parsing to the backend openpyxl endpoint.
+    const { rows: parsedRows } = await parseMotionsXlsx(file);
+    rows = parsedRows;
   }
 
   if (rows.length === 0) {

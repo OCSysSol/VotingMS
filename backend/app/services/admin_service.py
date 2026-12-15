@@ -5068,3 +5068,35 @@ async def enter_votes_for_meeting(
         skipped_count=skipped_count,
     )
     return {"submitted_count": submitted_count, "skipped_count": skipped_count}
+
+
+# ---------------------------------------------------------------------------
+# Motion Excel parsing
+# ---------------------------------------------------------------------------
+
+
+def parse_excel_rows(content: bytes) -> list[list[str | int | float | bool | None]]:
+    """Extract raw cell values from the first worksheet of an .xlsx file.
+
+    Returns a 2D list of JSON-safe scalars (str, int, float, bool, or None).
+    Non-scalar values (e.g. datetime, date, Decimal) are coerced to str.
+    Raises HTTPException 422 if the workbook cannot be parsed.
+    """
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    except (InvalidFileException, zipfile.BadZipFile, KeyError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid Excel file") from exc
+
+    try:
+        if not wb.worksheets:
+            return []
+        ws = wb.worksheets[0]
+        return [
+            [
+                cell if cell is None or isinstance(cell, (str, int, float, bool)) else str(cell)
+                for cell in row
+            ]
+            for row in ws.iter_rows(values_only=True)
+        ]
+    finally:
+        wb.close()

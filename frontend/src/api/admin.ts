@@ -595,6 +595,19 @@ export async function createGeneralMeeting(data: GeneralMeetingCreateRequest): P
   });
 }
 
+export interface ParsedExcelRowsOut {
+  rows: unknown[][];
+}
+
+export async function parseMotionsXlsx(file: File): Promise<ParsedExcelRowsOut> {
+  const formData = new FormData();
+  formData.append("file", file);
+  return apiFetch<ParsedExcelRowsOut>("/api/admin/general-meetings/parse-motions-xlsx", {
+    method: "POST",
+    body: formData,
+  });
+}
+
 export async function getGeneralMeetingDetail(meetingId: string): Promise<GeneralMeetingDetail> {
   return apiFetch<GeneralMeetingDetail>(`/api/admin/general-meetings/${meetingId}`);
 }
