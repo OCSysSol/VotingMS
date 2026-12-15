@@ -484,6 +484,13 @@ class TestSanitiseDescription:
         assert "</script>" not in result
         assert "Motion text" in result
 
+    def test_script_tag_and_body_stripped(self):
+        """Script tags and their inner body are stripped completely by nh3."""
+        result = _sanitise_description("<script>alert(1)</script>Motion text")
+        assert result is not None
+        assert "alert(1)" not in result
+        assert result == "Motion text"
+
     def test_bold_tag_stripped(self):
         """Bold HTML tags are stripped."""
         result = _sanitise_description("<b>Important</b> motion")
@@ -530,7 +537,7 @@ class TestSanitiseDescription:
         """Special characters are preserved through sanitisation."""
         result = _sanitise_description("Motion: 50% approval & quorum required")
         assert "50%" in result
-        assert "&" in result or "amp" in result  # bleach may HTML-entity-encode &
+        assert "&" in result or "amp" in result  # nh3 HTML-entity-encodes &
 
 
 @pytest.mark.asyncio

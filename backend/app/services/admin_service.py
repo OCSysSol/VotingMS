@@ -9,7 +9,7 @@ import uuid
 import zipfile
 from datetime import UTC, datetime, timezone
 
-import bleach
+import nh3
 import openpyxl
 from openpyxl.utils.exceptions import InvalidFileException
 
@@ -63,12 +63,12 @@ def _sanitise_description(desc: str | None) -> str | None:
     """Strip all HTML tags from a motion description and return None if blank."""
     if desc is None:
         return None
-    return bleach.clean(desc, tags=[], strip=True).strip() or None
+    return nh3.clean(desc, tags=set()).strip() or None
 
 
 def _sanitise_option_text(text: str) -> str:
     """Strip all HTML tags from a motion option text."""
-    return bleach.clean(text, tags=[], strip=True).strip()
+    return nh3.clean(text, tags=set()).strip()
 
 
 def _parse_name(raw: str) -> tuple[str | None, str | None]:
@@ -862,11 +862,11 @@ async def update_person(
 
     if "given_name" in data.model_fields_set:
         raw = data.given_name
-        person.given_name = bleach.clean(raw, tags=[], strip=True).strip() or None if raw else None
+        person.given_name = nh3.clean(raw, tags=set()).strip() or None if raw else None
 
     if "surname" in data.model_fields_set:
         raw = data.surname
-        person.surname = bleach.clean(raw, tags=[], strip=True).strip() or None if raw else None
+        person.surname = nh3.clean(raw, tags=set()).strip() or None if raw else None
 
     if "phone_number" in data.model_fields_set:
         person.phone_number = data.phone_number
@@ -1779,9 +1779,9 @@ async def set_lot_owner_proxy(
 
     # Update person's name/phone fields if provided (fill-blanks policy: only set if currently NULL)
     if given_name is not None and person.given_name is None:
-        person.given_name = bleach.clean(given_name, tags=[], strip=True).strip() or None
+        person.given_name = nh3.clean(given_name, tags=set()).strip() or None
     if surname is not None and person.surname is None:
-        person.surname = bleach.clean(surname, tags=[], strip=True).strip() or None
+        person.surname = nh3.clean(surname, tags=set()).strip() or None
     if phone_number is not None and person.phone_number is None:
         person.phone_number = phone_number
 
@@ -1871,9 +1871,9 @@ async def add_owner_email_to_lot_owner(
 
     # Fill-blanks policy: only update name/phone if currently NULL on the person row
     if given_name is not None and person.given_name is None:
-        person.given_name = bleach.clean(given_name, tags=[], strip=True).strip() or None
+        person.given_name = nh3.clean(given_name, tags=set()).strip() or None
     if surname is not None and person.surname is None:
-        person.surname = bleach.clean(surname, tags=[], strip=True).strip() or None
+        person.surname = nh3.clean(surname, tags=set()).strip() or None
     if phone_number is not None and person.phone_number is None:
         person.phone_number = phone_number
 
